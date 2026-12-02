@@ -7,9 +7,7 @@ import { action } from './_generated/server';
 const reviewIssueArgs = {
   mode: v.union(v.literal('scan'), v.literal('suggest')),
 
-  suggestionType: v.optional(
-    v.union(v.literal('verify'), v.literal('reject'))
-  ),
+  suggestionType: v.optional(v.union(v.literal('verify'), v.literal('reject'))),
 
   suggestionSubType: v.optional(v.string()),
 
@@ -65,18 +63,14 @@ async function imageUrlToBase64(url: string): Promise<ImageData | null> {
     });
 
     if (!response.ok) {
-      console.warn(
-        `Failed to fetch image: ${url}. Status: ${response.status}`
-      );
+      console.warn(`Failed to fetch image: ${url}. Status: ${response.status}`);
       return null;
     }
 
     const contentType = response.headers.get('content-type') ?? '';
 
     if (!contentType.startsWith('image/')) {
-      console.warn(
-        `Rejected non-image response from ${url}: ${contentType}`
-      );
+      console.warn(`Rejected non-image response from ${url}: ${contentType}`);
       return null;
     }
 
@@ -131,9 +125,7 @@ Similar issue groups:
         duplicateIssue.id ?? 'Unknown'
       }, Title: "${duplicateIssue.title ?? 'Untitled'}", Category: "${
         duplicateIssue.category ?? 'Unknown'
-      }", Status: "${
-        duplicateIssue.status ?? 'Unknown'
-      }"\n`;
+      }", Status: "${duplicateIssue.status ?? 'Unknown'}"\n`;
     }
   }
 
@@ -444,15 +436,11 @@ export const reviewIssueWithGemini = action({
     const apiKey = process.env.GEMINI_API_KEY;
 
     if (!apiKey) {
-      throw new Error(
-        'GEMINI_API_KEY is not configured in the Convex environment.'
-      );
+      throw new Error('GEMINI_API_KEY is not configured in the Convex environment.');
     }
 
     if (args.mode === 'suggest' && !args.suggestionType) {
-      throw new Error(
-        'suggestionType is required when mode is "suggest".'
-      );
+      throw new Error('suggestionType is required when mode is "suggest".');
     }
 
     const ai = new GoogleGenAI({
@@ -504,9 +492,7 @@ export const reviewIssueWithGemini = action({
     if (args.mode === 'scan') {
       const imageUrls = (args.images ?? []).filter(Boolean).slice(0, 4);
 
-      const processedImages = await Promise.all(
-        imageUrls.map(imageUrlToBase64)
-      );
+      const processedImages = await Promise.all(imageUrls.map(imageUrlToBase64));
 
       for (const image of processedImages) {
         if (!image) continue;
@@ -523,7 +509,7 @@ export const reviewIssueWithGemini = action({
     try {
       const response = await ai.models.generateContent({
         // Keep this configurable because available model identifiers can change.
-        model: process.env.GEMINI_REVIEW_MODEL || 'gemini-3.6-flash',
+        model: process.env.GEMINI_REVIEW_MODEL || 'gemini-3.5-flash-lite',
         contents,
         config: {
           temperature: 0.2,

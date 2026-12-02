@@ -53,6 +53,10 @@ import { useUser } from 'context/UserContext';
 import { Id } from 'convex/_generated/dataModel';
 import { api } from 'convex/_generated/api';
 import { useMutation } from 'convex/react';
+import SiteVisitHistorySection, { SiteVisitHistoryItem } from 'components/SiteVisitHistorySection';
+import SiteVisitComplianceCard, {
+  SiteVisitComplianceSummaryPayload,
+} from 'components/UnitOfficer/SiteVisitComplianceCard';
 
 function haversineDistanceMetres(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371000;
@@ -493,12 +497,16 @@ interface UOVerificationPanelProps {
   issue: MappedIssue;
   onApprove: (updatedIssue: Issue) => void;
   onRework: (note: string, updatedIssue: Issue) => void;
+  visitHistory?: SiteVisitHistoryItem[];
+  visitCompliance?: SiteVisitComplianceSummaryPayload | null;
 }
 
 export default function UOVerificationPanel({
   issue,
   onApprove,
   onRework,
+  visitHistory,
+  visitCompliance,
 }: UOVerificationPanelProps) {
   const user = useUser();
 
@@ -980,6 +988,20 @@ export default function UOVerificationPanel({
               </View>
             </Animated.View>
           )}
+
+          {/* Site Visit Compliance Summary & Audit Log (Unit Officer Audit) */}
+          <SiteVisitComplianceCard compliance={visitCompliance} />
+
+          <SiteVisitHistorySection
+            visits={visitHistory}
+            title="Site Visit Verification Log"
+            showOfficerName={true}
+            compactEmbedded={true}
+            showStatsSummary={true}
+            canReviewExceptions={true}
+            reviewerUserId={user?.id as Id<'users'> | undefined}
+            issueCode={issue.issueCode}
+          />
 
           {/* Approve action */}
           <View className="mt-2 gap-4">

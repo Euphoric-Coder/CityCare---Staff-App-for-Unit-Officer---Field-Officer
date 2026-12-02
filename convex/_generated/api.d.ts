@@ -23,6 +23,7 @@ import type * as directMessages from "../directMessages.js";
 import type * as duplicateIssues from "../duplicateIssues.js";
 import type * as escalation from "../escalation.js";
 import type * as fieldOfficers from "../fieldOfficers.js";
+import type * as fieldVisits from "../fieldVisits.js";
 import type * as gamification from "../gamification.js";
 import type * as gamificationAutomation from "../gamificationAutomation.js";
 import type * as issueAnalytics from "../issueAnalytics.js";
@@ -70,6 +71,7 @@ declare const fullApi: ApiFromModules<{
   duplicateIssues: typeof duplicateIssues;
   escalation: typeof escalation;
   fieldOfficers: typeof fieldOfficers;
+  fieldVisits: typeof fieldVisits;
   gamification: typeof gamification;
   gamificationAutomation: typeof gamificationAutomation;
   issueAnalytics: typeof issueAnalytics;

@@ -2,6 +2,7 @@
 import { query, mutation } from './_generated/server';
 import { v } from 'convex/values';
 import { auditIssueAction } from '../lib/auditLogger';
+import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
 
 // Helper function to resolve the admin's database user ID (v.id("users"))
 async function resolveAdminUserId(ctx, adminUserIdStr) {
@@ -1303,10 +1304,24 @@ export const adminAssignIssue = mutation({
         throw new Error('Selected Field Officer is currently at maximum workload capacity.');
       }
 
+      const isFoChanged = Boolean(
+        issue.assignedFieldOfficer && issue.assignedFieldOfficer !== args.officerUserId
+      );
       await ctx.db.patch(args.issueId, {
         assignedFieldOfficer: args.officerUserId,
         status: 'assigned',
+        workCycle: isFoChanged ? resolveIssueWorkCycle(issue) + 1 : resolveIssueWorkCycle(issue),
+        ...(isFoChanged ? { verificationDraft: undefined } : {}),
       });
+
+      if (issue.assignedFieldOfficer && issue.assignedFieldOfficer !== args.officerUserId) {
+        await autoCloseActiveVisitForIssue(ctx, {
+          issue,
+          reason: 'Automatically cancelled: Field Officer reassigned by Administrator.',
+          performedByUserId: adminDbId,
+          performerRole: 'admin',
+        });
+      }
 
       const assignedIssues = fo.assignedIssueIds || [];
       if (!assignedIssues.includes(args.issueId)) {
@@ -1460,10 +1475,27 @@ export const adminReassignIssue = mutation({
       }
 
       // Assign new officer
+      const isFoCleared = Boolean(issue.assignedFieldOfficer && !keepFieldOfficer);
       await ctx.db.patch(args.issueId, {
         assignedUnitOfficer: args.newOfficerUserId,
         assignedFieldOfficer: keepFieldOfficer,
+        ...(isFoCleared
+          ? {
+              workCycle: resolveIssueWorkCycle(issue) + 1,
+              verificationDraft: undefined,
+            }
+          : {}),
       });
+
+      if (issue.assignedFieldOfficer && !keepFieldOfficer) {
+        await autoCloseActiveVisitForIssue(ctx, {
+          issue,
+          reason:
+            'Automatically cancelled: incompatible Field Officer assignment cleared during Unit Officer reassignment.',
+          performedByUserId: adminDbId,
+          performerRole: 'admin',
+        });
+      }
 
       const activeIssues = newUO.activeIssueIds || [];
       if (!activeIssues.includes(args.issueId)) {
@@ -1573,10 +1605,22 @@ export const adminReassignIssue = mutation({
         }
       }
 
-      // Assign new officer
+      // Assign new officer and advance workCycle when previous FO differed
+      const isFoChanged = Boolean(oldOfficerUserId && oldOfficerUserId !== args.newOfficerUserId);
       await ctx.db.patch(args.issueId, {
         assignedFieldOfficer: args.newOfficerUserId,
+        workCycle: isFoChanged ? resolveIssueWorkCycle(issue) + 1 : resolveIssueWorkCycle(issue),
+        ...(isFoChanged ? { verificationDraft: undefined } : {}),
       });
+
+      if (oldOfficerUserId && oldOfficerUserId !== args.newOfficerUserId) {
+        await autoCloseActiveVisitForIssue(ctx, {
+          issue,
+          reason: 'Automatically cancelled: Field Officer reassigned by Administrator.',
+          performedByUserId: adminDbId,
+          performerRole: 'admin',
+        });
+      }
 
       const assignedIssues = newFO.assignedIssueIds || [];
       if (!assignedIssues.includes(args.issueId)) {
@@ -1664,6 +1708,13 @@ export const adminRejectIssue = mutation({
         rejectedAt: now,
       },
       assignedFieldOfficer: null, // Clear FO assignment
+    });
+
+    await autoCloseActiveVisitForIssue(ctx, {
+      issue: { ...issue, status: 'rejected' },
+      reason: 'Automatically cancelled: issue rejected by Administrator.',
+      performedByUserId: adminDbId,
+      performerRole: 'admin',
     });
 
     // Clean up Unit Officer workload
@@ -1773,6 +1824,14 @@ export const adminRevokeAssignment = mutation({
       await ctx.db.patch(args.issueId, {
         assignedFieldOfficer: null,
         status: 'verified',
+        workCycle: resolveIssueWorkCycle(issue) + 1,
+        verificationDraft: undefined,
+      });
+      await autoCloseActiveVisitForIssue(ctx, {
+        issue: { ...issue, status: 'verified' },
+        reason: 'Automatically cancelled: Field Officer assignment revoked by Administrator.',
+        performedByUserId: adminDbId,
+        performerRole: 'admin',
       });
       newStatus = 'verified';
     } else if (issue.assignedUnitOfficer) {
@@ -1949,9 +2008,18 @@ export const adminSendForRework = mutation({
 
     await ctx.db.patch(args.issueId, {
       status: 'rework_required',
+      workCycle: resolveIssueWorkCycle(issue) + 1,
+      verificationDraft: undefined,
       reworkNote: args.reworkComment.trim(),
       reworkReasons: [args.reworkReason],
       lastReworkRequestedAt: now,
+    });
+
+    await autoCloseActiveVisitForIssue(ctx, {
+      issue: { ...issue, status: 'rework_required' },
+      reason: 'Automatically cancelled: issue returned for rework by Administrator.',
+      performedByUserId: adminDbId,
+      performerRole: 'admin',
     });
 
     // Timeline entry
@@ -2041,6 +2109,13 @@ export const adminCloseIssue = mutation({
     await ctx.db.patch(args.issueId, {
       status: 'closed',
       closedAt: now,
+    });
+
+    await autoCloseActiveVisitForIssue(ctx, {
+      issue: { ...issue, status: 'closed' },
+      reason: 'Automatically cancelled: issue closed by Administrator.',
+      performedByUserId: adminDbId,
+      performerRole: 'admin',
     });
 
     // Update Field Officer active list -> completed list
@@ -2351,11 +2426,20 @@ export const adminReopenIssue = mutation({
 
     await ctx.db.patch(args.issueId, {
       status: 'pending',
+      workCycle: resolveIssueWorkCycle(issue) + 1,
+      verificationDraft: undefined,
       isReopened: true,
       reopenCount: (issue.reopenCount || 0) + 1,
       reopenReason: args.reopenReason,
       // Clear field officer assignment if any (goes back to pending verification)
       assignedFieldOfficer: null,
+    });
+
+    await autoCloseActiveVisitForIssue(ctx, {
+      issue: { ...issue, status: 'pending' },
+      reason: 'Automatically cancelled: issue reopened by Administrator.',
+      performedByUserId: adminDbId,
+      performerRole: 'admin',
     });
 
     // Timeline entry

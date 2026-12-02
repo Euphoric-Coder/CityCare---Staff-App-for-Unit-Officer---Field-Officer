@@ -1,6 +1,41 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
+const siteVisitPurposeValidator = v.union(
+  v.literal('site_inspection'),
+  v.literal('start_work'),
+  v.literal('continue_work'),
+  v.literal('resource_assessment'),
+  v.literal('follow_up_inspection'),
+  v.literal('rework'),
+  v.literal('emergency_response'),
+  v.literal('other')
+);
+
+const siteVisitOutcomeValidator = v.union(
+  v.literal('inspection_completed'),
+  v.literal('assessment_completed'),
+  v.literal('work_completed'),
+  v.literal('partial_work_completed'),
+  v.literal('awaiting_materials'),
+  v.literal('manpower_required'),
+  v.literal('unable_to_proceed'),
+  v.literal('follow_up_required'),
+  v.literal('other')
+);
+
+const siteVisitPhaseReviewValidator = v.object({
+  status: v.union(v.literal('pending'), v.literal('approved'), v.literal('rejected')),
+  reason: v.optional(v.string()),
+  requestedAt: v.optional(v.number()),
+  reviewedBy: v.optional(v.id('users')),
+  reviewerRole: v.optional(
+    v.union(v.literal('unit_officer'), v.literal('city_admin'), v.literal('admin'))
+  ),
+  reviewedAt: v.optional(v.number()),
+  reviewNotes: v.optional(v.string()),
+});
+
 export default defineSchema({
   users: defineTable({
     fullName: v.string(),
@@ -369,6 +404,30 @@ export default defineSchema({
 
     // Workflow
     status: v.string(),
+    workCycle: v.optional(v.number()),
+
+    // Staged V2.1 Resolution Evidence Draft (separate from final submission)
+    verificationDraft: v.optional(
+      v.object({
+        workCycle: v.number(),
+        notes: v.optional(v.string()),
+        beforePhotos: v.optional(v.array(v.id('_storage'))),
+        afterPhotos: v.optional(v.array(v.id('_storage'))),
+        beforeLocation: v.optional(
+          v.object({
+            latitude: v.number(),
+            longitude: v.number(),
+          })
+        ),
+        afterLocation: v.optional(
+          v.object({
+            latitude: v.number(),
+            longitude: v.number(),
+          })
+        ),
+        updatedAt: v.number(),
+      })
+    ),
 
     // Citizen Withdrawal
     withdrawnAt: v.optional(v.number()),
@@ -553,6 +612,128 @@ export default defineSchema({
     .index('by_issue_status', ['issueId', 'status'])
     .index('by_updated_by', ['updatedBy'])
     .index('by_role', ['role']),
+
+  fieldVisits: defineTable({
+    issueId: v.id('issues'),
+    fieldOfficerId: v.id('fieldOfficers'),
+    fieldOfficerUserId: v.optional(v.id('users')),
+
+    checkInTime: v.number(),
+    checkInLatitude: v.number(),
+    checkInLongitude: v.number(),
+    checkInAccuracy: v.number(),
+    checkInDistance: v.number(),
+
+    checkOutTime: v.optional(v.number()),
+    checkOutLatitude: v.optional(v.number()),
+    checkOutLongitude: v.optional(v.number()),
+    checkOutAccuracy: v.optional(v.number()),
+    checkOutDistance: v.optional(v.number()),
+
+    duration: v.optional(v.number()),
+
+    initialVisitPurpose: v.optional(siteVisitPurposeValidator),
+    visitPurpose: v.optional(siteVisitPurposeValidator),
+    customPurpose: v.optional(v.string()),
+    checkInNotes: v.optional(v.string()),
+
+    visitOutcome: v.optional(siteVisitOutcomeValidator),
+    checkOutNotes: v.optional(v.string()),
+
+    purposeHistory: v.optional(
+      v.array(
+        v.object({
+          previousPurpose: siteVisitPurposeValidator,
+          newPurpose: siteVisitPurposeValidator,
+          reason: v.string(),
+          changedAt: v.number(),
+          previousCustomPurpose: v.optional(v.string()),
+          newCustomPurpose: v.optional(v.string()),
+        })
+      )
+    ),
+
+    status: v.union(v.literal('active'), v.literal('completed'), v.literal('cancelled')),
+
+    verificationStatus: v.union(v.literal('verified'), v.literal('requires_review')),
+
+    exceptionReason: v.optional(v.string()),
+    cancellationReason: v.optional(v.string()),
+
+    isExceptionVisit: v.optional(v.boolean()),
+    isMockedCheckIn: v.optional(v.boolean()),
+    isMockedCheckOut: v.optional(v.boolean()),
+    workCycle: v.optional(v.number()),
+
+    exceptionReviewStatus: v.optional(
+      v.union(v.literal('pending'), v.literal('approved'), v.literal('rejected'))
+    ),
+    exceptionReviewedBy: v.optional(v.id('users')),
+    exceptionReviewedAt: v.optional(v.number()),
+    exceptionReviewNotes: v.optional(v.string()),
+    checkInExceptionReview: v.optional(siteVisitPhaseReviewValidator),
+    checkOutExceptionReview: v.optional(siteVisitPhaseReviewValidator),
+    exceptionReviewHistory: v.optional(
+      v.array(
+        v.object({
+          decision: v.union(v.literal('approved'), v.literal('rejected')),
+          reviewedBy: v.id('users'),
+          reviewerRole: v.union(
+            v.literal('unit_officer'),
+            v.literal('city_admin'),
+            v.literal('admin')
+          ),
+          reviewedAt: v.number(),
+          notes: v.optional(v.string()),
+          phase: v.union(v.literal('check_in'), v.literal('check_out')),
+        })
+      )
+    ),
+
+    cancelledByUserId: v.optional(v.id('users')),
+    cancelledByRole: v.optional(
+      v.union(
+        v.literal('field_officer'),
+        v.literal('unit_officer'),
+        v.literal('admin'),
+        v.literal('city_admin'),
+        v.literal('citizen'),
+        v.literal('system')
+      )
+    ),
+
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_issue', ['issueId'])
+    .index('by_officer', ['fieldOfficerId'])
+    .index('by_officer_status', ['fieldOfficerId', 'status'])
+    .index('by_issue_status', ['issueId', 'status'])
+    .index('by_officer_user', ['fieldOfficerUserId']),
+
+  issueEvidence: defineTable({
+    issueId: v.id('issues'),
+    visitId: v.id('fieldVisits'),
+    fieldOfficerId: v.id('fieldOfficers'),
+    fieldOfficerUserId: v.id('users'),
+    workCycle: v.number(),
+    evidenceType: v.union(v.literal('before'), v.literal('after')),
+    storageId: v.optional(v.id('_storage')),
+    uploadStatus: v.union(
+      v.literal('authorized'),
+      v.literal('attached'),
+      v.literal('superseded'),
+      v.literal('revoked')
+    ),
+    authorizedAt: v.number(),
+    attachedAt: v.optional(v.number()),
+    expiresAt: v.number(),
+    retryCount: v.number(),
+  })
+    .index('by_issue', ['issueId'])
+    .index('by_visit', ['visitId'])
+    .index('by_storage', ['storageId'])
+    .index('by_issue_cycle', ['issueId', 'workCycle']),
 
   notifications: defineTable({
     userId: v.string(),

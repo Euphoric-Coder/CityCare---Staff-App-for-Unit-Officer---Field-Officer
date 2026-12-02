@@ -1,6 +1,7 @@
 import { Id } from './_generated/dataModel';
 import { mutation, query } from './_generated/server';
-import { v } from 'convex/values';
+import { ConvexError, v } from 'convex/values';
+import { resolveApprovedFieldOfficer } from './fieldVisits';
 
 export const getByIssueId = query({
   args: {
@@ -61,6 +62,17 @@ export const createIssueUpdate = mutation({
   },
 
   handler: async (ctx, args) => {
+    if (args.role === 'field_officer') {
+      if (!args.updatedBy) {
+        throw new ConvexError('Field Officer identity is required for officer issue updates.');
+      }
+      const { officer } = await resolveApprovedFieldOfficer(ctx, args.updatedBy);
+      const issue = await ctx.db.get(args.issueId);
+      if (!issue || issue.assignedFieldOfficer !== officer.userId) {
+        throw new ConvexError('Unauthorized: you are not assigned to this issue.');
+      }
+    }
+
     const updateId = await ctx.db.insert('issueUpdates', {
       issueId: args.issueId,
       status: args.status,

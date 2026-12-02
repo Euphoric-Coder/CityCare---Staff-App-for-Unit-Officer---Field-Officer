@@ -7,6 +7,7 @@ import { internal } from './_generated/api';
 import { Redis } from '@upstash/redis';
 import { Ratelimit } from '@upstash/ratelimit';
 import { auditIssueAction } from 'lib/auditLogger';
+import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
 
 const CATEGORY_PREFIX = {
   road: 'RD',
@@ -159,6 +160,7 @@ export const internalCreateIssue = internalMutation({
 
       // --- Workflow ---
       status: 'pending',
+      workCycle: 1,
 
       assignedUnitOfficer: null,
       assignedFieldOfficer: null,
@@ -405,6 +407,13 @@ export const withdrawIssue = mutation({
       withdrawalCategory: args.withdrawalCategory,
     });
 
+    await autoCloseActiveVisitForIssue(ctx, {
+      issue: { ...issue, status: 'withdrawn' },
+      reason: 'Automatically cancelled: issue withdrawn by citizen.',
+      performedByUserId: args.userId,
+      performerRole: 'citizen',
+    });
+
     // Add timeline entry
     await ctx.db.insert('issueUpdates', {
       issueId: args.issueId,
@@ -489,13 +498,22 @@ export const reopenIssue = mutation({
     const issue = await ctx.db.get(args.issueId);
     if (!issue) throw new Error('Issue not found');
 
-    // Changes issue status to "reopened" and logs the reason + category for reopening
+    // Changes issue status to "reopened" and advances workCycle atomically
     await ctx.db.patch(args.issueId, {
       status: 'reopened',
+      workCycle: resolveIssueWorkCycle(issue) + 1,
+      verificationDraft: undefined,
       isReopened: true,
       reopenCount: (issue.reopenCount || 0) + 1,
       reopenReason: args.reason,
       reopenCategory: args.category,
+    });
+
+    await autoCloseActiveVisitForIssue(ctx, {
+      issue: { ...issue, status: 'reopened' },
+      reason: 'Automatically cancelled: issue reopened.',
+      performedByUserId: args.userId,
+      performerRole: 'citizen',
     });
 
     // Adds the Issue Update for reopening with reason and category details

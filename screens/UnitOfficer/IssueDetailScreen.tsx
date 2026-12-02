@@ -95,6 +95,8 @@ import VerificationFlow from 'components/UnitOfficer/VerificationFlow';
 import UOVerificationPanel from 'components/UnitOfficer/UOVerificationPanel';
 import SLAOverduePanel from 'components/UnitOfficer/SLAOverduePanel';
 import EscalationModal from 'components/UnitOfficer/EscalationModal';
+import SiteVisitHistorySection from 'components/SiteVisitHistorySection';
+import SiteVisitComplianceCard from 'components/UnitOfficer/SiteVisitComplianceCard';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { mapIssueToUI } from 'lib/issueMapper';
@@ -470,13 +472,27 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
     true ? { issueId: issueId } : 'skip'
   );
 
+  const issueVisitSummary = useQuery(
+    api.fieldVisits.getIssueVisitSummary,
+    user?.id && issueId
+      ? { userId: user.id as Id<'users'>, issueId: issueId as Id<'issues'> }
+      : 'skip'
+  );
+
+  const issueVisitCompliance = useQuery(
+    api.fieldVisits.getIssueVisitCompliance,
+    user?.id && issueId
+      ? { userId: user.id as Id<'users'>, issueId: issueId as Id<'issues'> }
+      : 'skip'
+  );
+
   // @ts-ignore
   const unitOfficer = useQuery(
     api.unitOfficers.getUnitOfficerByUserId,
     // @ts-ignore
     user?.id ? { userId: user.id } : 'skip'
   );
-  
+
   const issue = useQuery(api.unitOfficers.getIssueById, { userId: user?.id as any, issueId });
 
   const duplicatePool = useMemo(() => {
@@ -1616,9 +1632,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                     overflow: 'hidden',
                   }}>
                   {/* Status Ambient Tint */}
-                  <View
-                    style={{ backgroundColor: statusStyle.bg, ...StyleSheet.absoluteFill }}
-                  />
+                  <View style={{ backgroundColor: statusStyle.bg, ...StyleSheet.absoluteFill }} />
 
                   {/* Priority Side Strip */}
                   <View
@@ -2496,6 +2510,22 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                 </TouchableOpacity>
               </View>
             </LinearGradient>
+          </View>
+
+          {/* UNIT OFFICER SITE VISIT COMPLIANCE & AUDIT SUMMARY */}
+          <View style={{ marginBottom: 20, gap: 12 }}>
+            <SiteVisitComplianceCard compliance={issueVisitCompliance} />
+            <SiteVisitHistorySection
+              visits={issueVisitSummary?.visits}
+              title="Site Visit History"
+              showOfficerName={true}
+              compactEmbedded={true}
+              showStatsSummary={true}
+              canReviewExceptions={true}
+              reviewerUserId={user?.id as Id<'users'> | undefined}
+              issueCode={mappedIssue.issueCode}
+              isLoading={issueVisitSummary === undefined}
+            />
           </View>
 
           {/* CITIZEN FEEDBACK & SATISFACTION POD */}
@@ -3794,9 +3824,12 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                                     marginBottom: 3,
                                   }}>
                                   ISSUE RE-OPENED{' '}
-                                  {['work_incomplete', 'quality_issue', 'recurrence', 'other'].includes(
-                                    mappedIssue.reopenCategory
-                                  )
+                                  {[
+                                    'work_incomplete',
+                                    'quality_issue',
+                                    'recurrence',
+                                    'other',
+                                  ].includes(mappedIssue.reopenCategory)
                                     ? 'BY CITIZEN'
                                     : ''}
                                 </Text>
@@ -3887,6 +3920,8 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                         issue={mappedIssue}
                         onApprove={handleUOApprove}
                         onRework={handleUORework}
+                        visitHistory={issueVisitSummary?.visits}
+                        visitCompliance={issueVisitCompliance}
                       />
                     )}
 

@@ -20,6 +20,7 @@ import {
   enrichCalculatedDuplicateGroup,
   buildTimeBuckets,
 } from '../lib/cityIssueAnalytics';
+import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
 
 const normalizeKey = (val) => (val || '').toLowerCase().trim();
 
@@ -1243,6 +1244,16 @@ export const assignOrReassignUnitOfficer = mutation({
 
           await ctx.db.patch(issue._id, {
             assignedFieldOfficer: null,
+            workCycle: resolveIssueWorkCycle(issue) + 1,
+            verificationDraft: undefined,
+          });
+
+          await autoCloseActiveVisitForIssue(ctx, {
+            issue,
+            reason:
+              'Automatically cancelled: Field Officer assignment cleared due to Unit Officer reassignment.',
+            performedByUserId: args.cityAdminUserId,
+            performerRole: 'city_admin',
           });
 
           // Insert timeline note
@@ -1402,12 +1413,26 @@ export const assignOrReassignFieldOfficer = mutation({
       currentActiveIssues: (newOfficer.currentActiveIssues || 0) + 1,
     });
 
-    // 3. Update issue fields
+    // 3. Update issue fields and advance workCycle if Field Officer changed
     const nextStatus = issue.status === 'assigned' ? 'in_progress' : issue.status;
+    const isFoChanged = Boolean(
+      previousFieldOfficerUserId && previousFieldOfficerUserId !== newOfficer.userId
+    );
     await ctx.db.patch(issue._id, {
       assignedFieldOfficer: newOfficer.userId,
       status: nextStatus,
+      workCycle: isFoChanged ? resolveIssueWorkCycle(issue) + 1 : resolveIssueWorkCycle(issue),
+      ...(isFoChanged ? { verificationDraft: undefined } : {}),
     });
+
+    if (previousFieldOfficerUserId && previousFieldOfficerUserId !== newOfficer.userId) {
+      await autoCloseActiveVisitForIssue(ctx, {
+        issue: { ...issue, status: nextStatus },
+        reason: 'Automatically cancelled: issue reassigned by City Admin.',
+        performedByUserId: args.cityAdminUserId,
+        performerRole: 'city_admin',
+      });
+    }
 
     // 4. Create timeline entry
     await ctx.db.insert('issueUpdates', {
@@ -1558,9 +1583,23 @@ export const changeIssueClassification = mutation({
       department: expectedDepartment,
     };
     if (uoCleared) updatePayload.assignedUnitOfficer = null;
-    if (foCleared) updatePayload.assignedFieldOfficer = null;
+    if (foCleared) {
+      updatePayload.assignedFieldOfficer = null;
+      updatePayload.workCycle = resolveIssueWorkCycle(issue) + 1;
+      updatePayload.verificationDraft = undefined;
+    }
 
     await ctx.db.patch(issue._id, updatePayload);
+
+    if (foCleared) {
+      await autoCloseActiveVisitForIssue(ctx, {
+        issue,
+        reason:
+          'Automatically cancelled: Field Officer assignment cleared due to issue reclassification.',
+        performedByUserId: args.cityAdminUserId,
+        performerRole: 'city_admin',
+      });
+    }
 
     // Timeline comment
     let comment = `Issue classification updated by City Admin.\nNew Category: ${normalizedCategory}\nNew Department: ${expectedDepartment}\nReason: ${args.reason}`;
@@ -1703,11 +1742,35 @@ export const overrideIssueStatus = mutation({
 
     const now = Date.now();
 
+    const shouldAdvanceCycle =
+      ['rework_required', 'reopened', 'pending', 'verified'].includes(newStatus) ||
+      (['resolved', 'rejected'].includes(currentStatus) &&
+        ['assigned', 'in_progress'].includes(newStatus));
+
     await ctx.db.patch(issue._id, {
       status: newStatus,
       resolvedAt: newStatus === 'resolved' ? now : issue.resolvedAt,
       closedAt: newStatus === 'closed' ? now : issue.closedAt,
+      ...(shouldAdvanceCycle
+        ? {
+            workCycle: resolveIssueWorkCycle(issue) + 1,
+            verificationDraft: undefined,
+          }
+        : {}),
     });
+
+    if (
+      ['closed', 'rejected', 'withdrawn', 'resolved', 'pending', 'rework_required'].includes(
+        newStatus
+      )
+    ) {
+      await autoCloseActiveVisitForIssue(ctx, {
+        issue: { ...issue, status: newStatus },
+        reason: `Automatically cancelled: issue status overridden to "${newStatus}" by City Admin.`,
+        performedByUserId: args.cityAdminUserId,
+        performerRole: 'city_admin',
+      });
+    }
 
     // Timeline entry
     await ctx.db.insert('issueUpdates', {

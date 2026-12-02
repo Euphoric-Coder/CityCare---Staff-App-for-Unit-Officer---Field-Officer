@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,29 +9,28 @@ import {
   ScrollView,
   Alert,
   Modal,
-  Platform,
   ActivityIndicator,
   useColorScheme,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
+  AlertTriangle,
   Camera,
   MapPin,
   FileText,
   CircleCheck as CheckCircle2,
+  RotateCcw,
   X,
   Image as ImageIcon,
   Upload,
   RefreshCw,
   CircleCheck as CheckCircle,
-  Clock,
   ChevronRight,
   Navigation,
   Sparkles,
   ShieldCheck,
-  AlertCircle,
-  Layout,
   Info,
 } from 'lucide-react-native';
 import * as ExpoCamera from 'expo-camera';
@@ -42,7 +41,6 @@ import { useMutation } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import Animated, { FadeInDown } from 'react-native-reanimated';
-import { RotateCcw, AlertTriangle } from 'lucide-react-native';
 
 const REWORK_REASONS_MAP = [
   {
@@ -77,8 +75,46 @@ interface Coords {
   longitude: number;
 }
 
+export interface ResolutionDraftData {
+  workCycle?: number;
+  beforePhotos?: Id<'_storage'>[];
+  afterPhotos?: Id<'_storage'>[];
+  beforePhotoUrls?: (string | null)[];
+  afterPhotoUrls?: (string | null)[];
+  beforeLocation?: Coords;
+  afterLocation?: Coords;
+  notes?: string;
+  updatedAt?: number;
+}
+
+export function buildResolutionDraftStorageKey(issueId: string, workCycle?: number): string {
+  return `citycare_resolution_draft_${issueId}_cycle_${workCycle ?? 1}`;
+}
+
+interface LocalResolutionDraft {
+  beforeLocalUri?: string | null;
+  afterLocalUri?: string | null;
+  beforeStorageId?: string | null;
+  afterStorageId?: string | null;
+  beforeEvidenceId?: string | null;
+  afterEvidenceId?: string | null;
+  beforeUploadError?: string | null;
+  afterUploadError?: string | null;
+  beforeLocation?: Coords | null;
+  afterLocation?: Coords | null;
+  notes?: string;
+  updatedAt?: number;
+}
+
 interface WorkExecutionFlowProps {
   issueId: string;
+  userId?: Id<'users'>;
+  workCycle?: number;
+  canCaptureNewEvidence?: boolean;
+  canSubmitResolution?: boolean;
+  captureBlockReason?: string;
+  submitBlockReason?: string;
+  existingDraft?: ResolutionDraftData | null;
   previousWork: {
     beforePhotos: string[];
     beforePhotosId: string[];
@@ -92,16 +128,20 @@ interface WorkExecutionFlowProps {
   } | null;
   status: string;
   onClose: () => void;
+  onRequireWorkCheckIn?: () => void;
+  onRequireCheckOut?: () => void;
   onSubmit: (data: {
     beforeImage: string | null;
     afterImage: string | null;
+    beforeStorageId?: Id<'_storage'> | null;
+    afterStorageId?: Id<'_storage'> | null;
     beforeLocation: Coords | null;
     afterLocation: Coords | null;
     notes: string;
     isBeforeImageReplaced: boolean;
     isAfterImageReplaced: boolean;
     isNotesReplaced: boolean;
-  }) => void;
+  }) => Promise<void> | void;
 }
 
 function SectionHeader({
@@ -113,13 +153,14 @@ function SectionHeader({
   icon: React.ReactNode;
   title: string;
   badge?: string;
-  badgeColor?: 'red' | 'teal' | 'green';
+  badgeColor?: 'red' | 'teal' | 'green' | 'amber';
 }) {
   const isDark = useColorScheme() === 'dark';
   const badgeStyles: Record<string, string> = {
     red: 'bg-rose-500/10 text-rose-500 border-rose-500/20',
     teal: 'bg-teal-500/10 text-teal-500 border-teal-500/20',
     green: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
+    amber: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
   };
   const badgeCls = badgeColor ? badgeStyles[badgeColor] : badgeStyles.teal;
 
@@ -216,15 +257,33 @@ function ChecklistItem({ done, label }: { done: boolean; label: string }) {
 
 export default function WorkExecutionFlow({
   issueId,
+  userId,
+  workCycle,
+  canCaptureNewEvidence = true,
+  canSubmitResolution = true,
+  captureBlockReason,
+  submitBlockReason,
+  existingDraft,
   previousWork,
   status,
   onClose,
+  onRequireWorkCheckIn,
+  onRequireCheckOut,
   onSubmit,
 }: WorkExecutionFlowProps) {
   const isDark = useColorScheme() === 'dark';
   const insets = useSafeAreaInsets();
   const [beforeImage, setBeforeImage] = useState<string | null>(null);
   const [afterImage, setAfterImage] = useState<string | null>(null);
+  const [beforeStorageId, setBeforeStorageId] = useState<Id<'_storage'> | null>(null);
+  const [afterStorageId, setAfterStorageId] = useState<Id<'_storage'> | null>(null);
+  const [beforeEvidenceId, setBeforeEvidenceId] = useState<Id<'issueEvidence'> | null>(null);
+  const [afterEvidenceId, setAfterEvidenceId] = useState<Id<'issueEvidence'> | null>(null);
+  const [beforeUploadError, setBeforeUploadError] = useState<string | null>(null);
+  const [afterUploadError, setAfterUploadError] = useState<string | null>(null);
+  const [uploadingFor, setUploadingFor] = useState<'before' | 'after' | null>(null);
+  const [isSubmittingFinal, setIsSubmittingFinal] = useState(false);
+
   const [beforeLocation, setBeforeLocation] = useState<Coords | null>(null);
   const [afterLocation, setAfterLocation] = useState<Coords | null>(null);
   const [notes, setNotes] = useState('');
@@ -234,10 +293,106 @@ export default function WorkExecutionFlow({
   const [showConfirmModal, setShowConfirmModal] = useState(false);
 
   const isRework = status === 'rework_required';
+  const draftStorageKey = buildResolutionDraftStorageKey(issueId, workCycle);
+  const draftHydratedRef = useRef(false);
+  const noteSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const deleteImage = useMutation(api.issuesMedia.deleteMedia);
+  const authorizeUploadMutation = useMutation(api.fieldOfficers.authorizeResolutionUpload);
+  const retryUploadUrlMutation = useMutation(api.fieldOfficers.retryResolutionUploadUrl);
+  const attachEvidenceMutation = useMutation(api.fieldOfficers.attachResolutionEvidence);
+  const saveDraftMutation = useMutation(api.fieldOfficers.saveResolutionDraft);
 
-  // Effective data getters (state || previousWork fallback)
+  const persistLocalDraft = useCallback(
+    async (patch: Partial<LocalResolutionDraft>) => {
+      try {
+        const raw = await AsyncStorage.getItem(draftStorageKey);
+        const existingLocal: LocalResolutionDraft = raw ? JSON.parse(raw) : {};
+        const next: LocalResolutionDraft = {
+          ...existingLocal,
+          ...patch,
+          updatedAt: Date.now(),
+        };
+        await AsyncStorage.setItem(draftStorageKey, JSON.stringify(next));
+      } catch {
+        // Local AsyncStorage persistence is best-effort alongside server draft
+      }
+    },
+    [draftStorageKey]
+  );
+
+  // Hydrate staged evidence & notes from local draft + server verificationDraft
+  useEffect(() => {
+    let active = true;
+    draftHydratedRef.current = false;
+
+    const hydrate = async () => {
+      let localDraft: LocalResolutionDraft | null = null;
+      try {
+        const raw = await AsyncStorage.getItem(draftStorageKey);
+        if (raw) localDraft = JSON.parse(raw);
+      } catch {
+        localDraft = null;
+      }
+
+      if (!active) return;
+
+      const serverBeforeId = existingDraft?.beforePhotos?.[0] ?? null;
+      const serverAfterId = existingDraft?.afterPhotos?.[0] ?? null;
+      const serverBeforeUrl = existingDraft?.beforePhotoUrls?.[0] ?? null;
+      const serverAfterUrl = existingDraft?.afterPhotoUrls?.[0] ?? null;
+
+      const resolvedBeforeSid =
+        serverBeforeId ?? (localDraft?.beforeStorageId as Id<'_storage'> | null) ?? null;
+      const resolvedAfterSid =
+        serverAfterId ?? (localDraft?.afterStorageId as Id<'_storage'> | null) ?? null;
+
+      const resolvedBeforeUri = serverBeforeUrl ?? localDraft?.beforeLocalUri ?? null;
+      const resolvedAfterUri = serverAfterUrl ?? localDraft?.afterLocalUri ?? null;
+
+      if (resolvedBeforeUri) setBeforeImage((prev) => prev ?? resolvedBeforeUri);
+      if (resolvedAfterUri) setAfterImage((prev) => prev ?? resolvedAfterUri);
+      if (resolvedBeforeSid) setBeforeStorageId((prev) => prev ?? resolvedBeforeSid);
+      if (resolvedAfterSid) setAfterStorageId((prev) => prev ?? resolvedAfterSid);
+      if (localDraft?.beforeEvidenceId) {
+        setBeforeEvidenceId((prev) => prev ?? (localDraft.beforeEvidenceId as Id<'issueEvidence'>));
+      }
+      if (localDraft?.afterEvidenceId) {
+        setAfterEvidenceId((prev) => prev ?? (localDraft.afterEvidenceId as Id<'issueEvidence'>));
+      }
+      if (!resolvedBeforeSid && localDraft?.beforeUploadError) {
+        setBeforeUploadError((prev) => prev ?? localDraft.beforeUploadError ?? null);
+      }
+      if (!resolvedAfterSid && localDraft?.afterUploadError) {
+        setAfterUploadError((prev) => prev ?? localDraft.afterUploadError ?? null);
+      }
+
+      const resolvedBeforeLoc = existingDraft?.beforeLocation ?? localDraft?.beforeLocation ?? null;
+      const resolvedAfterLoc = existingDraft?.afterLocation ?? localDraft?.afterLocation ?? null;
+      if (resolvedBeforeLoc) setBeforeLocation((prev) => prev ?? resolvedBeforeLoc);
+      if (resolvedAfterLoc) setAfterLocation((prev) => prev ?? resolvedAfterLoc);
+
+      const serverNotes = existingDraft?.notes ?? '';
+      const localNotes = localDraft?.notes ?? '';
+      const chosenNotes =
+        (existingDraft?.updatedAt ?? 0) >= (localDraft?.updatedAt ?? 0)
+          ? serverNotes || localNotes
+          : localNotes || serverNotes;
+      if (chosenNotes) setNotes((prev) => (prev.trim().length > 0 ? prev : chosenNotes));
+
+      draftHydratedRef.current = true;
+    };
+
+    void hydrate();
+
+    return () => {
+      active = false;
+      if (noteSyncTimeoutRef.current) {
+        clearTimeout(noteSyncTimeoutRef.current);
+      }
+    };
+  }, [draftStorageKey, existingDraft]);
+
+  // Effective data getters (staged draft || previousWork fallback for rework)
   const effectiveBeforeImage = beforeImage || (isRework ? previousWork?.beforePhotos?.[0] : null);
   const effectiveAfterImage = afterImage || (isRework ? previousWork?.afterPhotos?.[0] : null);
   const effectiveBeforeLocation =
@@ -250,20 +405,39 @@ export default function WorkExecutionFlow({
   const isNotesReplaced = notes.trim().length > 0;
 
   useEffect(() => {
-    requestLocationPermission();
+    let active = true;
+    Location.requestForegroundPermissionsAsync()
+      .then(({ status: permStatus }) => {
+        if (active) {
+          setHasLocationPermission(permStatus === 'granted');
+        }
+      })
+      .catch((error) => {
+        console.error('Error requesting location permission:', error);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const requestLocationPermission = async () => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      setHasLocationPermission(status === 'granted');
-    } catch (error) {
-      console.error('Error requesting location permission:', error);
+  const captureLocationFor = async (type: 'before' | 'after'): Promise<Coords | null> => {
+    let granted = hasLocationPermission;
+    if (!granted) {
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        granted = perm.status === 'granted';
+        setHasLocationPermission(granted);
+      } catch {
+        granted = false;
+      }
     }
-  };
-
-  const captureLocationFor = async (type: 'before' | 'after') => {
-    if (!hasLocationPermission) return;
+    if (!granted) {
+      Alert.alert(
+        'Location Permission Needed',
+        'Enable location access to geotag evidence photos.'
+      );
+      return null;
+    }
     setCapturingFor(type);
     try {
       const result = await Location.getCurrentPositionAsync({
@@ -275,25 +449,230 @@ export default function WorkExecutionFlow({
       };
       if (type === 'before') {
         setBeforeLocation(coords);
+        void persistLocalDraft({ beforeLocation: coords });
       } else {
         setAfterLocation(coords);
+        void persistLocalDraft({ afterLocation: coords });
       }
+      return coords;
     } catch (error) {
       Alert.alert('Location Error', 'Failed to capture GPS location. Please try again.');
       console.error('Error capturing location:', error);
+      return null;
     } finally {
       setCapturingFor(null);
     }
   };
 
+  const uploadBlobAndAttach = async (opts: {
+    type: 'before' | 'after';
+    imageUri: string;
+    coords?: Coords | null;
+    existingEvidenceId?: Id<'issueEvidence'> | null;
+  }) => {
+    const { type, imageUri, coords, existingEvidenceId } = opts;
+    if (!userId) {
+      throw new Error('Field Officer session unavailable.');
+    }
+
+    setUploadingFor(type);
+    if (type === 'before') setBeforeUploadError(null);
+    else setAfterUploadError(null);
+
+    try {
+      let activeEvidenceId = existingEvidenceId ?? null;
+      let uploadUrl: string;
+
+      if (activeEvidenceId) {
+        const retryRes = await retryUploadUrlMutation({
+          userId,
+          evidenceId: activeEvidenceId,
+        });
+        uploadUrl = retryRes.uploadUrl;
+      } else {
+        const authRes = await authorizeUploadMutation({
+          userId,
+          issueId: issueId as Id<'issues'>,
+          evidenceType: type,
+        });
+        activeEvidenceId = authRes.evidenceId;
+        uploadUrl = authRes.uploadUrl;
+        if (type === 'before') {
+          setBeforeEvidenceId(activeEvidenceId);
+          await persistLocalDraft({ beforeEvidenceId: String(activeEvidenceId) });
+        } else {
+          setAfterEvidenceId(activeEvidenceId);
+          await persistLocalDraft({ afterEvidenceId: String(activeEvidenceId) });
+        }
+      }
+
+      const fileRes = await fetch(imageUri);
+      const blob = await fileRes.blob();
+      const uploadRes = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': blob.type || 'image/jpeg' },
+        body: blob,
+      });
+
+      if (!uploadRes.ok) {
+        throw new Error(`Upload failed (${uploadRes.status}). Tap Retry Upload.`);
+      }
+
+      const uploadedJson = await uploadRes.json();
+      const uploadedStorageId = uploadedJson?.storageId as Id<'_storage'> | undefined;
+      if (!uploadedStorageId) {
+        throw new Error('Storage upload did not return an asset ID.');
+      }
+
+      await attachEvidenceMutation({
+        userId,
+        issueId: issueId as Id<'issues'>,
+        evidenceId: activeEvidenceId,
+        storageId: uploadedStorageId,
+        coordinates: coords ?? undefined,
+      });
+
+      if (type === 'before') {
+        setBeforeStorageId(uploadedStorageId);
+        setBeforeUploadError(null);
+        await persistLocalDraft({
+          beforeLocalUri: imageUri,
+          beforeStorageId: String(uploadedStorageId),
+          beforeEvidenceId: String(activeEvidenceId),
+          beforeUploadError: null,
+        });
+      } else {
+        setAfterStorageId(uploadedStorageId);
+        setAfterUploadError(null);
+        await persistLocalDraft({
+          afterLocalUri: imageUri,
+          afterStorageId: String(uploadedStorageId),
+          afterEvidenceId: String(activeEvidenceId),
+          afterUploadError: null,
+        });
+      }
+    } catch (err: any) {
+      const msg = String(err?.data ?? err?.message ?? 'Upload failed.')
+        .replace(/^ConvexError:\s*/i, '')
+        .trim();
+      if (type === 'before') {
+        setBeforeStorageId(null);
+        setBeforeUploadError(msg);
+        await persistLocalDraft({
+          beforeLocalUri: imageUri,
+          beforeStorageId: null,
+          beforeUploadError: msg,
+        });
+      } else {
+        setAfterStorageId(null);
+        setAfterUploadError(msg);
+        await persistLocalDraft({
+          afterLocalUri: imageUri,
+          afterStorageId: null,
+          afterUploadError: msg,
+        });
+      }
+    } finally {
+      setUploadingFor(null);
+    }
+  };
+
+  const handleRetryUpload = async (type: 'before' | 'after') => {
+    const uri = type === 'before' ? beforeImage : afterImage;
+    const evId = type === 'before' ? beforeEvidenceId : afterEvidenceId;
+    const coords = type === 'before' ? beforeLocation : afterLocation;
+    if (!uri) return;
+
+    if (!evId && !canCaptureNewEvidence) {
+      if (onRequireWorkCheckIn) {
+        onRequireWorkCheckIn();
+      } else {
+        Alert.alert(
+          'Work Visit Required',
+          captureBlockReason || 'Check in on site to authorize this photo upload.'
+        );
+      }
+      return;
+    }
+
+    await uploadBlobAndAttach({
+      type,
+      imageUri: uri,
+      coords,
+      existingEvidenceId: evId,
+    });
+  };
+
+  const requestEvidencePicker = (type: 'before' | 'after') => {
+    if (!canCaptureNewEvidence) {
+      if (onRequireWorkCheckIn) {
+        onRequireWorkCheckIn();
+      } else {
+        Alert.alert(
+          'Active Work Visit Required',
+          captureBlockReason ||
+            'Check in at the issue site with an eligible work purpose before capturing or replacing evidence photos.'
+        );
+      }
+      return;
+    }
+    setShowImagePicker(type);
+  };
+
   const handleImageCaptured = async (imageUri: string, type: 'before' | 'after') => {
     if (type === 'before') {
       setBeforeImage(imageUri);
+      setBeforeStorageId(null);
+      setBeforeEvidenceId(null);
+      setBeforeUploadError(null);
+      void persistLocalDraft({
+        beforeLocalUri: imageUri,
+        beforeStorageId: null,
+        beforeEvidenceId: null,
+        beforeUploadError: null,
+      });
     } else {
       setAfterImage(imageUri);
+      setAfterStorageId(null);
+      setAfterEvidenceId(null);
+      setAfterUploadError(null);
+      void persistLocalDraft({
+        afterLocalUri: imageUri,
+        afterStorageId: null,
+        afterEvidenceId: null,
+        afterUploadError: null,
+      });
     }
     setShowImagePicker(null);
-    await captureLocationFor(type);
+    const coords = await captureLocationFor(type);
+    await uploadBlobAndAttach({
+      type,
+      imageUri,
+      coords,
+      existingEvidenceId: null,
+    });
+  };
+
+  const handleNotesChange = (text: string) => {
+    setNotes(text);
+    if (!draftHydratedRef.current) return;
+    if (noteSyncTimeoutRef.current) {
+      clearTimeout(noteSyncTimeoutRef.current);
+    }
+    noteSyncTimeoutRef.current = setTimeout(() => {
+      void persistLocalDraft({ notes: text });
+      if (userId && (canCaptureNewEvidence || canSubmitResolution || Boolean(existingDraft))) {
+        void saveDraftMutation({
+          userId,
+          issueId: issueId as Id<'issues'>,
+          notes: text.trim() || undefined,
+          beforeLocation: beforeLocation ?? undefined,
+          afterLocation: afterLocation ?? undefined,
+        }).catch(() => {
+          // Best-effort draft save during typing
+        });
+      }
+    }, 650);
   };
 
   const handleOpenCamera = async (type: 'before' | 'after') => {
@@ -311,7 +690,7 @@ export default function WorkExecutionFlow({
       if (!result.canceled && result.assets[0]) {
         await handleImageCaptured(result.assets[0].uri, type);
       }
-    } catch (error) {
+    } catch {
       Alert.alert('Error', 'Failed to open camera. Please try again.');
     }
   };
@@ -331,7 +710,7 @@ export default function WorkExecutionFlow({
       if (!result.canceled && result.assets[0]) {
         await handleImageCaptured(result.assets[0].uri, type);
       }
-    } catch (error) {
+    } catch {
       Alert.alert('Error', 'Failed to open gallery. Please try again.');
     }
   };
@@ -342,17 +721,43 @@ export default function WorkExecutionFlow({
     .filter((w) => w.length > 0).length;
   const isNotesValid = wordCount >= 10;
 
+  const isBeforeUploadedOrKept = isBeforeReplaced
+    ? Boolean(beforeStorageId) && !beforeUploadError
+    : Boolean(isRework && previousWork?.beforePhotos?.[0]);
+  const isAfterUploadedOrKept = isAfterReplaced
+    ? Boolean(afterStorageId) && !afterUploadError
+    : Boolean(isRework && previousWork?.afterPhotos?.[0]);
+
   const isReady =
     !!effectiveBeforeImage &&
     !!effectiveAfterImage &&
+    isBeforeUploadedOrKept &&
+    isAfterUploadedOrKept &&
     !!effectiveBeforeLocation &&
     !!effectiveAfterLocation &&
     !!effectiveNotes.trim() &&
-    isNotesValid;
+    isNotesValid &&
+    !uploadingFor &&
+    !isSubmittingFinal;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (uploadingFor) {
+      Alert.alert('Upload In Progress', 'Please wait for evidence upload to finish.');
+      return;
+    }
     if (!effectiveBeforeImage) {
       Alert.alert('Required', 'Please capture a before image');
+      return;
+    }
+    if (isBeforeReplaced && (!beforeStorageId || beforeUploadError)) {
+      Alert.alert(
+        'Before Photo Upload Pending',
+        beforeUploadError || 'Retry uploading the before photo before continuing.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry Upload', onPress: () => void handleRetryUpload('before') },
+        ]
+      );
       return;
     }
     if (!effectiveBeforeLocation) {
@@ -361,6 +766,17 @@ export default function WorkExecutionFlow({
     }
     if (!effectiveAfterImage) {
       Alert.alert('Required', 'Please capture an after image');
+      return;
+    }
+    if (isAfterReplaced && (!afterStorageId || afterUploadError)) {
+      Alert.alert(
+        'After Photo Upload Pending',
+        afterUploadError || 'Retry uploading the after photo before continuing.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry Upload', onPress: () => void handleRetryUpload('after') },
+        ]
+      );
       return;
     }
     if (!effectiveAfterLocation) {
@@ -378,50 +794,73 @@ export default function WorkExecutionFlow({
       );
       return;
     }
+
+    // Save draft reliably before checkout or final submit
+    await persistLocalDraft({
+      notes: notes.trim() || effectiveNotes,
+      beforeLocation: effectiveBeforeLocation,
+      afterLocation: effectiveAfterLocation,
+    });
+    if (userId) {
+      await saveDraftMutation({
+        userId,
+        issueId: issueId as Id<'issues'>,
+        notes: effectiveNotes,
+        beforeLocation: effectiveBeforeLocation ?? undefined,
+        afterLocation: effectiveAfterLocation ?? undefined,
+      }).catch(() => {});
+    }
+
+    if (!canSubmitResolution) {
+      Alert.alert(
+        'Draft Saved — Check Out Required',
+        submitBlockReason ||
+          'Your photos and notes have been saved. Check out of your active site visit with outcome "Work Completed" to submit final resolution.',
+        [
+          { text: 'Save & Close', style: 'cancel', onPress: onClose },
+          ...(onRequireCheckOut ? [{ text: 'Check Out Now', onPress: onRequireCheckOut }] : []),
+        ]
+      );
+      return;
+    }
+
     setShowConfirmModal(true);
   };
 
   const executeSubmit = async () => {
     setShowConfirmModal(false);
+    setIsSubmittingFinal(true);
+
+    const resolvedBeforeStorageId = isBeforeReplaced
+      ? beforeStorageId
+      : isRework && previousWork?.beforePhotosId?.[0]
+        ? (previousWork.beforePhotosId[0] as Id<'_storage'>)
+        : null;
+
+    const resolvedAfterStorageId = isAfterReplaced
+      ? afterStorageId
+      : isRework && previousWork?.afterPhotosId?.[0]
+        ? (previousWork.afterPhotosId[0] as Id<'_storage'>)
+        : null;
 
     const finalData = {
-      beforeImage: effectiveBeforeImage,
-      afterImage: effectiveAfterImage,
-      beforeLocation: effectiveBeforeLocation,
-      afterLocation: effectiveAfterLocation,
+      beforeImage: effectiveBeforeImage ?? null,
+      afterImage: effectiveAfterImage ?? null,
+      beforeStorageId: resolvedBeforeStorageId,
+      afterStorageId: resolvedAfterStorageId,
+      beforeLocation: effectiveBeforeLocation ?? null,
+      afterLocation: effectiveAfterLocation ?? null,
       notes: effectiveNotes,
       isBeforeImageReplaced: isBeforeReplaced,
       isAfterImageReplaced: isAfterReplaced,
       isNotesReplaced: isNotesReplaced,
     };
 
-    console.log('--- REWORK SUBMISSION EXECUTION ---');
-    console.log('Original Issue ID:', issueId);
-    if (isRework) {
-      console.log('Mode: Rework/Rectification');
-      console.log('Before Evidence:', isBeforeReplaced ? 'REPLACED' : 'KEPT PREVIOUS');
-      console.log('After Evidence:', isAfterReplaced ? 'REPLACED' : 'KEPT PREVIOUS');
-      console.log('Notes:', isNotesReplaced ? 'REPLACED' : 'KEPT PREVIOUS');
-
-      if (isBeforeReplaced || isAfterReplaced) {
-        // Schedule deletion of previous storage assets
-        if (isBeforeReplaced && previousWork?.beforePhotos?.[0]) {
-          await deleteImage({
-            storageId: previousWork.beforePhotosId[0] as Id<'_storage'>,
-          });
-        }
-
-        if (isAfterReplaced && previousWork?.afterPhotos?.[0]) {
-          await deleteImage({
-            storageId: previousWork.afterPhotosId[0] as Id<'_storage'>,
-          });
-        }
-      }
+    try {
+      await onSubmit(finalData);
+    } finally {
+      setIsSubmittingFinal(false);
     }
-
-    // console.log('Final Submission Data:', finalData);
-    
-    onSubmit(finalData as any);
   };
 
   return (
@@ -512,6 +951,24 @@ export default function WorkExecutionFlow({
         className="flex-1"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ padding: 16, gap: 12 }}>
+        {/* ── Site Visit Stage Guidance Banner ── */}
+        {canCaptureNewEvidence && !canSubmitResolution ? (
+          <View className="flex-row items-start gap-2.5 rounded-2xl border border-teal-200 bg-teal-50 p-3.5 dark:border-teal-900/50 dark:bg-teal-950/30">
+            <Info size={16} color="#0D9488" strokeWidth={2.3} />
+            <Text className="flex-1 text-[12px] font-semibold leading-4 text-teal-900 dark:text-teal-200">
+              Active site visit verified. Capture and upload photos now, then check out with outcome
+              &ldquo;Work Completed&rdquo; to finalize submission.
+            </Text>
+          </View>
+        ) : !canCaptureNewEvidence && canSubmitResolution ? (
+          <View className="flex-row items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+            <CheckCircle size={16} color="#059669" strokeWidth={2.3} />
+            <Text className="flex-1 text-[12px] font-semibold leading-4 text-emerald-900 dark:text-emerald-200">
+              Work Completed visit verified. Review your saved evidence and notes, then tap Submit.
+            </Text>
+          </View>
+        ) : null}
+
         {/* ── Rework Instructions ── */}
         {isRework &&
           (previousWork?.reworkNote || (previousWork?.reworkReasons?.length ?? 0) > 0) && (
@@ -563,7 +1020,7 @@ export default function WorkExecutionFlow({
                     Unit Officer Remarks
                   </Text>
                   <Text className="text-[13px] font-semibold leading-5 text-slate-700 dark:text-slate-300">
-                    "{previousWork.reworkNote}"
+                    &ldquo;{previousWork.reworkNote}&rdquo;
                   </Text>
                 </View>
               )}
@@ -574,8 +1031,26 @@ export default function WorkExecutionFlow({
           <SectionHeader
             icon={<Camera size={16} color="#0EA5A4" strokeWidth={2.5} />}
             title="Before Image"
-            badge={isRework && !isBeforeReplaced ? 'Evidence Kept' : 'Required'}
-            badgeColor={isRework && !isBeforeReplaced ? 'green' : 'red'}
+            badge={
+              uploadingFor === 'before'
+                ? 'Uploading...'
+                : beforeUploadError
+                  ? 'Upload Failed'
+                  : isBeforeReplaced && beforeStorageId
+                    ? 'Uploaded'
+                    : isRework && !isBeforeReplaced
+                      ? 'Evidence Kept'
+                      : 'Required'
+            }
+            badgeColor={
+              uploadingFor === 'before'
+                ? 'amber'
+                : beforeUploadError
+                  ? 'red'
+                  : isBeforeUploadedOrKept
+                    ? 'green'
+                    : 'red'
+            }
           />
 
           {effectiveBeforeImage ? (
@@ -590,7 +1065,7 @@ export default function WorkExecutionFlow({
                 style={styles.imageGradient}
               />
               <TouchableOpacity
-                onPress={() => setShowImagePicker('before')}
+                onPress={() => requestEvidencePicker('before')}
                 style={styles.retakeBtn}
                 activeOpacity={0.85}>
                 <RefreshCw size={13} color="#FFFFFF" strokeWidth={2.5} />
@@ -598,6 +1073,17 @@ export default function WorkExecutionFlow({
                   {isBeforeReplaced ? 'Retake' : 'Change Evidence'}
                 </Text>
               </TouchableOpacity>
+              {uploadingFor === 'before' && (
+                <View className="absolute left-3 top-3 flex-row items-center gap-1.5 rounded-md bg-slate-900/80 px-2.5 py-1">
+                  <ActivityIndicator size="small" color="#2DD4BF" />
+                  <Text className="text-[10px] font-black text-white">UPLOADING...</Text>
+                </View>
+              )}
+              {uploadingFor !== 'before' && isBeforeReplaced && beforeStorageId && (
+                <View className="absolute left-3 top-3 rounded-md bg-emerald-600 px-2 py-1">
+                  <Text className="text-[10px] font-black text-white">SYNCED</Text>
+                </View>
+              )}
               {!isBeforeReplaced && isRework && (
                 <View className="absolute left-3 top-3 rounded-md bg-emerald-500 px-2 py-1">
                   <Text className="text-[10px] font-black text-white">PREVIOUS</Text>
@@ -606,7 +1092,7 @@ export default function WorkExecutionFlow({
             </View>
           ) : (
             <TouchableOpacity
-              onPress={() => setShowImagePicker('before')}
+              onPress={() => requestEvidencePicker('before')}
               activeOpacity={0.8}
               style={styles.captureZone}>
               <View className="mb-3 h-14 w-14 items-center justify-center rounded-2xl bg-teal-50 dark:bg-teal-900/30">
@@ -619,6 +1105,20 @@ export default function WorkExecutionFlow({
                 Tap to use camera or gallery
               </Text>
             </TouchableOpacity>
+          )}
+
+          {beforeUploadError && (
+            <View className="mt-3 flex-row items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/30">
+              <Text className="flex-1 text-[12px] font-semibold text-amber-800 dark:text-amber-300">
+                {beforeUploadError}
+              </Text>
+              <TouchableOpacity
+                onPress={() => void handleRetryUpload('before')}
+                disabled={uploadingFor === 'before'}
+                className="rounded-lg bg-amber-600 px-3 py-1.5">
+                <Text className="text-[11px] font-extrabold text-white">Retry Upload</Text>
+              </TouchableOpacity>
+            </View>
           )}
 
           <View className="mt-3">
@@ -635,8 +1135,26 @@ export default function WorkExecutionFlow({
           <SectionHeader
             icon={<CheckCircle2 size={16} color="#0EA5A4" strokeWidth={2.5} />}
             title="After Image"
-            badge={isRework && !isAfterReplaced ? 'Evidence Kept' : 'Required'}
-            badgeColor={isRework && !isAfterReplaced ? 'green' : 'red'}
+            badge={
+              uploadingFor === 'after'
+                ? 'Uploading...'
+                : afterUploadError
+                  ? 'Upload Failed'
+                  : isAfterReplaced && afterStorageId
+                    ? 'Uploaded'
+                    : isRework && !isAfterReplaced
+                      ? 'Evidence Kept'
+                      : 'Required'
+            }
+            badgeColor={
+              uploadingFor === 'after'
+                ? 'amber'
+                : afterUploadError
+                  ? 'red'
+                  : isAfterUploadedOrKept
+                    ? 'green'
+                    : 'red'
+            }
           />
 
           {effectiveAfterImage ? (
@@ -651,7 +1169,7 @@ export default function WorkExecutionFlow({
                 style={styles.imageGradient}
               />
               <TouchableOpacity
-                onPress={() => setShowImagePicker('after')}
+                onPress={() => requestEvidencePicker('after')}
                 style={styles.retakeBtn}
                 activeOpacity={0.85}>
                 <RefreshCw size={13} color="#FFFFFF" strokeWidth={2.5} />
@@ -659,6 +1177,17 @@ export default function WorkExecutionFlow({
                   {isAfterReplaced ? 'Retake' : 'Change Evidence'}
                 </Text>
               </TouchableOpacity>
+              {uploadingFor === 'after' && (
+                <View className="absolute left-3 top-3 flex-row items-center gap-1.5 rounded-md bg-slate-900/80 px-2.5 py-1">
+                  <ActivityIndicator size="small" color="#2DD4BF" />
+                  <Text className="text-[10px] font-black text-white">UPLOADING...</Text>
+                </View>
+              )}
+              {uploadingFor !== 'after' && isAfterReplaced && afterStorageId && (
+                <View className="absolute left-3 top-3 rounded-md bg-emerald-600 px-2 py-1">
+                  <Text className="text-[10px] font-black text-white">SYNCED</Text>
+                </View>
+              )}
               {!isAfterReplaced && isRework && (
                 <View className="absolute left-3 top-3 rounded-md bg-emerald-500 px-2 py-1">
                   <Text className="text-[10px] font-black text-white">PREVIOUS</Text>
@@ -669,7 +1198,7 @@ export default function WorkExecutionFlow({
             <TouchableOpacity
               onPress={() =>
                 effectiveBeforeImage
-                  ? setShowImagePicker('after')
+                  ? requestEvidencePicker('after')
                   : Alert.alert('Required', 'Capture the before image first')
               }
               activeOpacity={effectiveBeforeImage ? 0.8 : 1}
@@ -692,6 +1221,20 @@ export default function WorkExecutionFlow({
                   : 'Complete before image first'}
               </Text>
             </TouchableOpacity>
+          )}
+
+          {afterUploadError && (
+            <View className="mt-3 flex-row items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/30">
+              <Text className="flex-1 text-[12px] font-semibold text-amber-800 dark:text-amber-300">
+                {afterUploadError}
+              </Text>
+              <TouchableOpacity
+                onPress={() => void handleRetryUpload('after')}
+                disabled={uploadingFor === 'after'}
+                className="rounded-lg bg-amber-600 px-3 py-1.5">
+                <Text className="text-[11px] font-extrabold text-white">Retry Upload</Text>
+              </TouchableOpacity>
+            </View>
           )}
 
           <View className="mt-3">
@@ -731,7 +1274,7 @@ export default function WorkExecutionFlow({
               }
               placeholderTextColor={isDark ? '#475569' : '#94A3B8'}
               value={notes}
-              onChangeText={setNotes}
+              onChangeText={handleNotesChange}
               multiline
               numberOfLines={6}
               textAlignVertical="top"
@@ -783,13 +1326,27 @@ export default function WorkExecutionFlow({
             icon={<CheckCircle size={16} color="#0EA5A4" strokeWidth={2.5} />}
             title="Submission Checklist"
           />
-          <ChecklistItem done={!!effectiveBeforeImage} label="Before image captured" />
+          <ChecklistItem
+            done={!!effectiveBeforeImage && isBeforeUploadedOrKept}
+            label={isBeforeReplaced ? 'Before image captured & uploaded' : 'Before image captured'}
+          />
           <ChecklistItem done={!!effectiveBeforeLocation} label="Before location recorded" />
-          <ChecklistItem done={!!effectiveAfterImage} label="After image captured" />
+          <ChecklistItem
+            done={!!effectiveAfterImage && isAfterUploadedOrKept}
+            label={isAfterReplaced ? 'After image captured & uploaded' : 'After image captured'}
+          />
           <ChecklistItem done={!!effectiveAfterLocation} label="After location recorded" />
           <ChecklistItem
-            done={!!effectiveNotes.trim()}
-            label={isRework ? 'Rectification notes added' : 'Work notes added'}
+            done={!!effectiveNotes.trim() && isNotesValid}
+            label={
+              isRework
+                ? 'Rectification notes added (min 10 words)'
+                : 'Work notes added (min 10 words)'
+            }
+          />
+          <ChecklistItem
+            done={Boolean(canSubmitResolution)}
+            label="Site visit checked out (Work Completed)"
           />
         </View>
 
@@ -833,14 +1390,21 @@ export default function WorkExecutionFlow({
                 </Text>
               </TouchableOpacity>
 
-              <TouchableOpacity onPress={executeSubmit} style={styles.modalConfirmBtn}>
+              <TouchableOpacity
+                onPress={() => void executeSubmit()}
+                disabled={isSubmittingFinal}
+                style={styles.modalConfirmBtn}>
                 <LinearGradient
                   colors={isRework ? ['#F59E0B', '#D97706'] : ['#0D9488', '#0891B2']}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 0 }}
                   style={styles.modalConfirmGrad}>
                   <Text style={styles.modalConfirmText}>
-                    {isRework ? 'Resubmit' : 'Submit Protocol'}
+                    {isSubmittingFinal
+                      ? 'Submitting...'
+                      : isRework
+                        ? 'Resubmit'
+                        : 'Submit Protocol'}
                   </Text>
                 </LinearGradient>
               </TouchableOpacity>
@@ -862,17 +1426,32 @@ export default function WorkExecutionFlow({
           </TouchableOpacity>
 
           <TouchableOpacity
-            onPress={handleSubmit}
-            activeOpacity={isReady ? 0.85 : 1}
+            onPress={() => void handleSubmit()}
+            disabled={isSubmittingFinal || Boolean(uploadingFor)}
+            activeOpacity={isReady ? 0.85 : 0.9}
             style={{ flex: 2 }}>
             <LinearGradient
-              colors={isReady ? ['#0D9488', '#0891B2'] : ['#CBD5E1', '#CBD5E1']}
+              colors={
+                isReady
+                  ? !canSubmitResolution
+                    ? ['#F59E0B', '#D97706']
+                    : ['#0D9488', '#0891B2']
+                  : ['#CBD5E1', '#CBD5E1']
+              }
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 0 }}
               style={styles.submitGrad}>
               <Upload size={18} color="#FFFFFF" strokeWidth={2.5} />
               <Text className="ml-2 text-[15px] font-extrabold text-white">
-                {isRework ? 'Resubmit Resolution' : 'Submit Resolution'}
+                {uploadingFor
+                  ? 'Uploading...'
+                  : isSubmittingFinal
+                    ? 'Submitting...'
+                    : !canSubmitResolution
+                      ? 'Save & Check Out'
+                      : isRework
+                        ? 'Resubmit Resolution'
+                        : 'Submit Resolution'}
               </Text>
             </LinearGradient>
           </TouchableOpacity>

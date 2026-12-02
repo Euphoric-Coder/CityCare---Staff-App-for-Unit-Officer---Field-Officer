@@ -68,11 +68,21 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { WebView } from 'react-native-webview';
 import { Issue, IssueStatus, UpdateScope } from 'lib/types';
-import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
+import { NavigationProp, useNavigation, useRoute, RouteProp } from '@react-navigation/native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { mockCitizenMessages } from 'lib/mockData';
-import WorkExecutionFlow from 'components/FieldOfficer/WorkExecutionFlow';
+import WorkExecutionFlow, {
+  buildResolutionDraftStorageKey,
+} from 'components/FieldOfficer/WorkExecutionFlow';
 import TaskLocationCard from 'components/FieldOfficer/TaskLocationCard';
+import SiteVisitSection, { SiteVisitSectionHandle } from 'components/FieldOfficer/SiteVisitSection';
+import SiteVisitEnforcementModal, {
+  EnforcementModalDecision,
+  EnforcementProtectedAction,
+} from 'components/FieldOfficer/SiteVisitEnforcementModal';
+import SiteVisitHistorySection from 'components/SiteVisitHistorySection';
 import CitizenMessagingInterface from 'components/CitizenMessagingInterface';
+import { getVisitPurposeLabel } from 'lib/siteVisitConfig';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
@@ -333,7 +343,7 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 
 export default function FieldIssueDetailScreen() {
   const isDark = useColorScheme() === 'dark';
-  const navigation = useNavigation();
+  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const route = useRoute<FieldIssueDetailScreenRouteProp>();
   const [showWorkFlow, setShowWorkFlow] = useState(false);
   const [showStartWorkConfirm, setShowStartWorkConfirm] = useState(false);
@@ -345,6 +355,18 @@ export default function FieldIssueDetailScreen() {
   const [fullScreenImage, setFullScreenImage] = useState<string | null>(null);
   const [fullScreenVideo, setFullScreenVideo] = useState<string | null>(null);
   const carouselRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const mainScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const siteVisitYRef = useRef<number>(0);
+  const siteVisitRef = useRef<SiteVisitSectionHandle>(null);
+  const [enforcementState, setEnforcementState] = useState<{
+    visible: boolean;
+    action: EnforcementProtectedAction;
+    decision: EnforcementModalDecision | null;
+  }>({
+    visible: false,
+    action: 'start_work',
+    decision: null,
+  });
   const [updateText, setUpdateText] = useState('');
   const [updateAttachments, setUpdateAttachments] = useState<FileAttachment[]>([]);
   const [updateScope, setUpdateScope] = useState<UpdateScope>('officer_and_citizen');
@@ -364,8 +386,11 @@ export default function FieldIssueDetailScreen() {
     // @ts-ignore
     user?.id ? { userId: user.id } : 'skip'
   );
-  
-  const rawIssue = useQuery(api.fieldOfficers.getIssueById, { userId: user?.id as any, issueId: issueId });
+
+  const rawIssue = useQuery(api.fieldOfficers.getIssueById, {
+    userId: user?.id as any,
+    issueId: issueId,
+  });
 
   const issue = mapIssueToUI(rawIssue);
 
@@ -374,6 +399,29 @@ export default function FieldIssueDetailScreen() {
     api.issueUpdates.getByIssueId,
     // @ts-ignore
     true ? { issueId: issueId } : 'skip'
+  );
+
+  const isAssignedToCurrentOfficer = Boolean(
+    user?.id && rawIssue?.assignedFieldOfficer && rawIssue.assignedFieldOfficer === user.id
+  );
+
+  const activeVisitForOfficer = useQuery(
+    api.fieldVisits.getActiveVisit,
+    user?.id ? { userId: user.id as Id<'users'> } : 'skip'
+  );
+
+  const issueVisitHistory = useQuery(
+    api.fieldVisits.getIssueVisitHistory,
+    user?.id && rawIssue?._id && isAssignedToCurrentOfficer
+      ? { userId: user.id as Id<'users'>, issueId: rawIssue._id }
+      : 'skip'
+  );
+
+  const issueVisitCompliance = useQuery(
+    api.fieldVisits.getIssueVisitCompliance,
+    user?.id && rawIssue?._id && isAssignedToCurrentOfficer
+      ? { userId: user.id as Id<'users'>, issueId: rawIssue._id }
+      : 'skip'
   );
 
   // @ts-ignore
@@ -391,12 +439,14 @@ export default function FieldIssueDetailScreen() {
     [issue]
   );
   // const unreadMsgCount = issueMessages.filter((m) => !m.read && m.fromRole === 'Citizen').length;
-  
+
   const unreadMsgCountQuery = useQuery(
     api.messages.getUnreadIssueMessagesCount,
-    issue?.id && user?.id ? { issueId: issue.id as Id<'issues'>, userId: user.id as Id<'users'> } : 'skip'
+    issue?.id && user?.id
+      ? { issueId: issue.id as Id<'issues'>, userId: user.id as Id<'users'> }
+      : 'skip'
   );
-  
+
   const unreadMsgCount = unreadMsgCountQuery || 0;
 
   const handleBack = () => navigation.goBack();
@@ -548,7 +598,52 @@ export default function FieldIssueDetailScreen() {
   };
 
   const handleStartWork = () => {
+    if (!issueVisitCompliance) {
+      Alert.alert(
+        'Checking Site Visit Status',
+        'Verifying your active site visit requirements. Please try again in a moment.'
+      );
+      return;
+    }
+
+    const startDecision = issueVisitCompliance.actions.startWork;
+    if (!startDecision.allowed) {
+      setEnforcementState({
+        visible: true,
+        action: 'start_work',
+        decision: startDecision,
+      });
+      return;
+    }
+
     setShowStartWorkConfirm(true);
+  };
+
+  const handleOpenWorkFlow = () => {
+    if (!issue) return;
+    if (!issueVisitCompliance) {
+      Alert.alert(
+        'Checking Site Visit Status',
+        'Verifying your active site visit requirements. Please try again in a moment.'
+      );
+      return;
+    }
+
+    const isRework = issue.status === 'rework_required';
+    const uploadDecision = issueVisitCompliance.actions.uploadEvidence;
+    const submitDecision = issueVisitCompliance.actions.submitResolution;
+    const hasDraftOrReworkEvidence = Boolean(rawIssue?.verificationDraft) || isRework;
+
+    if (uploadDecision.allowed || (submitDecision.allowed && hasDraftOrReworkEvidence)) {
+      setShowWorkFlow(true);
+      return;
+    }
+
+    setEnforcementState({
+      visible: true,
+      action: isRework ? 'reupload_evidence' : 'upload_evidence',
+      decision: uploadDecision,
+    });
   };
 
   const confirmStartWork = async () => {
@@ -560,9 +655,15 @@ export default function FieldIssueDetailScreen() {
         userId: user.id as Id<'users'>,
       });
       setShowStartWorkConfirm(false);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Start work error:', error);
-      Alert.alert('System Error', 'Failed to update issue status. Please try again.');
+      const rawMsg = String(error?.data ?? error?.message ?? '')
+        .replace(/^ConvexError:\s*/i, '')
+        .trim();
+      Alert.alert(
+        'Cannot Start Work',
+        rawMsg || 'Failed to update issue status. Please try again.'
+      );
     } finally {
       setIsStartingWork(false);
     }
@@ -631,29 +732,11 @@ export default function FieldIssueDetailScreen() {
     setShowAttachMenu(false);
   };
 
-  const uploadImageToConvex = async (uri: string) => {
-    // Convert to blob
-    const response = await fetch(uri);
-    const blob = await response.blob();
-
-    // Get upload URL
-    const uploadUrl = await generateUploadUrl();
-
-    // Upload to Convex storage
-    const result = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': blob.type },
-      body: blob,
-    });
-
-    const { storageId } = await result.json();
-
-    return storageId;
-  };
-
   const handleWorkFlowSubmit = async (data: {
     beforeImage: string | null;
     afterImage: string | null;
+    beforeStorageId?: Id<'_storage'> | null;
+    afterStorageId?: Id<'_storage'> | null;
     beforeLocation: { latitude: number; longitude: number } | null;
     afterLocation: { latitude: number; longitude: number } | null;
     notes: string;
@@ -664,54 +747,67 @@ export default function FieldIssueDetailScreen() {
     if (!issue) return;
 
     try {
-      const uploadOrReuse = async (
-        uri: string | null,
-        isReplaced: boolean,
-        before?: boolean,
-        after?: boolean
-      ) => {
-        if (!uri) return null;
-        if (!isReplaced && uri.includes('convex.cloud')) {
-          // Reuse the existing images
-          if (before) {
-            return issue.beforePhotosId ? issue.beforePhotosId[0] : null;
-          }
-          if (after) {
-            return issue.afterPhotosId ? issue.afterPhotosId[0] : null;
-          }
-        }
-        return await uploadImageToConvex(uri);
-      };
+      if (!user?.id) {
+        Alert.alert('Session Error', 'Field Officer session unavailable. Please sign in again.');
+        return;
+      }
 
-      const beforePhotoId = data.beforeImage
-        ? await uploadOrReuse(data.beforeImage, data.isBeforeImageReplaced, true, false)
-        : null;
-      const afterPhotoId = data.afterImage
-        ? await uploadOrReuse(data.afterImage, data.isAfterImageReplaced, false, true)
-        : null;
+      const resolvedBeforeId =
+        data.beforeStorageId ??
+        (!data.isBeforeImageReplaced && issue.beforePhotosId?.[0] ? issue.beforePhotosId[0] : null);
+      const resolvedAfterId =
+        data.afterStorageId ??
+        (!data.isAfterImageReplaced && issue.afterPhotosId?.[0] ? issue.afterPhotosId[0] : null);
 
-      console.log('beforePhotoId', beforePhotoId);
-      console.log('afterPhotoId', afterPhotoId);
-      console.log('beforeLocation', data.beforeLocation);
-      console.log('afterLocation', data.afterLocation);
-      console.log('notes', data.notes);
+      if (data.beforeImage && !resolvedBeforeId) {
+        Alert.alert(
+          'Before Photo Not Synced',
+          'Please wait for or retry uploading the Before photo before submitting.'
+        );
+        return;
+      }
+
+      if (data.afterImage && !resolvedAfterId) {
+        Alert.alert(
+          'After Photo Not Synced',
+          'Please wait for or retry uploading the After photo before submitting.'
+        );
+        return;
+      }
 
       await submitFieldOfficerWork({
+        userId: user.id as Id<'users'>,
         issueId: issue.id,
-        beforePhotos: beforePhotoId ? [beforePhotoId] : [],
-        afterPhotos: afterPhotoId ? [afterPhotoId] : [],
+        beforePhotos: resolvedBeforeId ? [resolvedBeforeId] : [],
+        afterPhotos: resolvedAfterId ? [resolvedAfterId] : [],
         beforeLocation: data.beforeLocation || undefined,
         afterLocation: data.afterLocation || undefined,
         notes: data.notes,
-        fieldOfficerId: user?.id as Id<'users'>,
+        fieldOfficerId: user.id as Id<'users'>,
       });
 
-      // Safe Close for iOS devices
+      const cycleToClear = issueVisitCompliance?.workCycle ?? rawIssue?.workCycle;
+      await AsyncStorage.removeItem(buildResolutionDraftStorageKey(issue.id, cycleToClear)).catch(
+        () => {}
+      );
+
+      const submittedIssueCode = issue.issueCode;
       requestAnimationFrame(() => {
         setShowWorkFlow(false);
+        setTimeout(() => {
+          Alert.alert(
+            'Protocol Success',
+            `Resolution Protocol for Issue #${submittedIssueCode} has been successfully logged. Your data is now pending Unit Officer verification.`,
+            [{ text: 'Acknowledged', style: 'default' }]
+          );
+        }, 250);
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      const rawMsg = String(err?.data ?? err?.message ?? '')
+        .replace(/^ConvexError:\s*/i, '')
+        .trim();
+      Alert.alert('Submission Failed', rawMsg || 'Failed to submit resolution work.');
     }
   };
 
@@ -778,6 +874,86 @@ export default function FieldIssueDetailScreen() {
   const isOverdue = slaDate ? slaDate < now : false;
   const hoursLeft = slaDate ? Math.round((slaDate.getTime() - now.getTime()) / 3600000) : null;
 
+  const footerComplianceHint = (() => {
+    if (!issueVisitCompliance) return null;
+    const summary = issueVisitCompliance.summary;
+    const prelimCount = summary?.preliminaryVisitCount ?? 0;
+
+    if (issue.status === 'assigned') {
+      const dec = issueVisitCompliance.actions.startWork;
+      if (dec.allowed) {
+        return { text: 'Checked in for work — ready to Start Work', ok: true };
+      }
+      if (dec.reasonCode === 'EXCEPTION_REJECTED') {
+        return {
+          text: 'Check-in exception rejected — retry location verification',
+          ok: false,
+        };
+      }
+      if (dec.requiresExceptionApproval) {
+        return {
+          text: 'Check-in exception pending Unit Officer approval',
+          ok: false,
+        };
+      }
+      if (dec.requiresPurposeChange) {
+        return {
+          text: 'Active non-work visit — change purpose to Start Work',
+          ok: false,
+        };
+      }
+      if (prelimCount > 0) {
+        return {
+          text: `Preliminary visits completed (${prelimCount}) — Start Work site check-in required`,
+          ok: false,
+        };
+      }
+      return {
+        text: 'On-site GPS check-in required before Start Work',
+        ok: false,
+      };
+    }
+    if (issue.status === 'in_progress' || issue.status === 'rework_required') {
+      const up = issueVisitCompliance.actions.uploadEvidence;
+      const sub = issueVisitCompliance.actions.submitResolution;
+      if (sub.allowed) {
+        return { text: 'Work Completed visit verified — ready to submit', ok: true };
+      }
+      if (up.allowed) {
+        return {
+          text: 'Checked in for work — upload photos, then Check Out (Work Completed)',
+          ok: true,
+        };
+      }
+      if (sub.reasonCode === 'EXCEPTION_REJECTED' || up.reasonCode === 'EXCEPTION_REJECTED') {
+        return {
+          text: 'Location exception rejected — conduct a verified work visit',
+          ok: false,
+        };
+      }
+      if (sub.requiresExceptionApproval || up.requiresExceptionApproval) {
+        return {
+          text: 'Check-out / location exception pending Unit Officer review',
+          ok: false,
+        };
+      }
+      if (up.requiresPurposeChange) {
+        return {
+          text: 'Change active visit purpose to Continue Work / Rework to continue',
+          ok: false,
+        };
+      }
+      return {
+        text:
+          issue.status === 'rework_required'
+            ? 'Active Rework site check-in required before re-uploading verification'
+            : 'Active Work / Continue Work site check-in required',
+        ok: false,
+      };
+    }
+    return null;
+  })();
+
   const actionButton = () => {
     if (issue.status === 'assigned') {
       return (
@@ -798,7 +974,7 @@ export default function FieldIssueDetailScreen() {
     if (issue.status === 'in_progress' || issue.status === 'rework_required') {
       return (
         <TouchableOpacity
-          onPress={() => setShowWorkFlow(true)}
+          onPress={handleOpenWorkFlow}
           activeOpacity={0.85}
           style={styles.actionBtn}>
           <LinearGradient
@@ -862,6 +1038,7 @@ export default function FieldIssueDetailScreen() {
       </View>
 
       <ScrollView
+        ref={mainScrollRef}
         className="flex-1"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}>
@@ -1072,6 +1249,37 @@ export default function FieldIssueDetailScreen() {
             comment={issue.submissionComment ?? issue.foResolutionDescription}
           />
         )}
+
+        {/* ── GPS Site Check-In & Check-Out ── */}
+        <View
+          onLayout={(event) => {
+            siteVisitYRef.current = event.nativeEvent.layout.y;
+          }}>
+          <SiteVisitSection
+            ref={siteVisitRef}
+            userId={user?.id as Id<'users'> | undefined}
+            issueId={rawIssue._id}
+            issueCode={issue.issueCode}
+            issueTitle={issue.title}
+            issueStatus={issue.status}
+            issuePriority={rawIssue?.priority ?? issue.priority}
+            issueSlaBreached={rawIssue?.slaBreached}
+            issueEscalation={rawIssue?.escalation}
+            isAssignedToCurrentOfficer={isAssignedToCurrentOfficer}
+            issueLatitude={rawIssue?.latitude}
+            issueLongitude={rawIssue?.longitude}
+            activeVisitForOfficer={activeVisitForOfficer}
+            visitHistory={issueVisitHistory}
+          />
+        </View>
+
+        {/* ── Collapsible Site Visit History ── */}
+        <SiteVisitHistorySection
+          visits={issueVisitHistory}
+          title="Site Visit History"
+          showOfficerName={false}
+          isLoading={isAssignedToCurrentOfficer && issueVisitHistory === undefined}
+        />
 
         {/* ── Category Card ── */}
         <View style={styles.descriptionContainer}>
@@ -1362,35 +1570,37 @@ export default function FieldIssueDetailScreen() {
                       setActiveImageIndex(idx);
                     }}
                     style={{ width: CAROUSEL_WIDTH }}>
-                    {(Array.isArray(issue.images) ? issue.images : [issue.images]).map((img: string, index: number) => (
-                      <TouchableOpacity
-                        key={index}
-                        activeOpacity={0.9}
-                        onPress={() => setFullScreenImage(img)}
-                        style={[styles.premiumCarouselSlide, { width: CAROUSEL_WIDTH }]}>
-                        <Image
-                          source={{ uri: img }}
-                          style={styles.premiumCarouselImage}
-                          resizeMode="cover"
-                        />
+                    {(Array.isArray(issue.images) ? issue.images : [issue.images]).map(
+                      (img: string, index: number) => (
+                        <TouchableOpacity
+                          key={index}
+                          activeOpacity={0.9}
+                          onPress={() => setFullScreenImage(img)}
+                          style={[styles.premiumCarouselSlide, { width: CAROUSEL_WIDTH }]}>
+                          <Image
+                            source={{ uri: img }}
+                            style={styles.premiumCarouselImage}
+                            resizeMode="cover"
+                          />
 
-                        <LinearGradient
-                          colors={['rgba(0,0,0,0.4)', 'transparent', 'rgba(0,0,0,0.7)']}
-                          style={styles.carouselPremiumGradient}
-                        />
+                          <LinearGradient
+                            colors={['rgba(0,0,0,0.4)', 'transparent', 'rgba(0,0,0,0.7)']}
+                            style={styles.carouselPremiumGradient}
+                          />
 
-                        {/* Floating Badge on Image */}
-                        <View style={styles.imageFloatingBadge}>
-                          <Text style={styles.imageFloatingBadgeText}>SECURED EVIDENCE</Text>
-                        </View>
+                          {/* Floating Badge on Image */}
+                          <View style={styles.imageFloatingBadge}>
+                            <Text style={styles.imageFloatingBadgeText}>SECURED EVIDENCE</Text>
+                          </View>
 
-                        <View style={styles.premiumCarouselCounter}>
-                          <Text style={styles.premiumCarouselCounterText}>
-                            {index + 1} / {issue.images!.length}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-                    ))}
+                          <View style={styles.premiumCarouselCounter}>
+                            <Text style={styles.premiumCarouselCounterText}>
+                              {index + 1} / {issue.images!.length}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                      )
+                    )}
                   </ScrollView>
 
                   {/* Glassmorphic Arrows */}
@@ -1431,27 +1641,29 @@ export default function FieldIssueDetailScreen() {
                 {/* High-Fidelity Indicators */}
                 {issue.images.length > 1 && (
                   <View style={styles.premiumDotRow}>
-                    {(Array.isArray(issue.images) ? issue.images : [issue.images]).map((_: any, i: number) => (
-                      <TouchableOpacity
-                        key={i}
-                        onPress={() => {
-                          carouselRef.current?.scrollTo({
-                            x: i * CAROUSEL_WIDTH,
-                            animated: true,
-                          });
-                          setActiveImageIndex(i);
-                        }}
-                        style={styles.dotTouchArea}>
-                        <View
-                          style={[
-                            styles.premiumDot,
-                            i === activeImageIndex
-                              ? styles.premiumDotActive
-                              : styles.premiumDotInactive,
-                          ]}
-                        />
-                      </TouchableOpacity>
-                    ))}
+                    {(Array.isArray(issue.images) ? issue.images : [issue.images]).map(
+                      (_: any, i: number) => (
+                        <TouchableOpacity
+                          key={i}
+                          onPress={() => {
+                            carouselRef.current?.scrollTo({
+                              x: i * CAROUSEL_WIDTH,
+                              animated: true,
+                            });
+                            setActiveImageIndex(i);
+                          }}
+                          style={styles.dotTouchArea}>
+                          <View
+                            style={[
+                              styles.premiumDot,
+                              i === activeImageIndex
+                                ? styles.premiumDotActive
+                                : styles.premiumDotInactive,
+                            ]}
+                          />
+                        </TouchableOpacity>
+                      )
+                    )}
                   </View>
                 )}
               </View>
@@ -1749,7 +1961,9 @@ export default function FieldIssueDetailScreen() {
                   <View className="flex-row items-center gap-2">
                     <Navigation size={14} color="#0EA5A4" strokeWidth={2.5} />
                     <Text style={styles.premiumGeoRibbonText}>
-                      {Platform.OS === 'ios' ? 'NAVIGATE VIA APPLE MAPS' : 'NAVIGATE VIA GOOGLE MAPS'}
+                      {Platform.OS === 'ios'
+                        ? 'NAVIGATE VIA APPLE MAPS'
+                        : 'NAVIGATE VIA GOOGLE MAPS'}
                     </Text>
                   </View>
                   <ChevronRight size={14} color="#0EA5A4" strokeWidth={2.5} />
@@ -2368,7 +2582,24 @@ export default function FieldIssueDetailScreen() {
 
       {/* ── Footer CTA ── */}
       {actionButton() && (
-        <View className="border-t border-slate-100 bg-white px-5 pb-6 pt-4 dark:border-slate-800 dark:bg-slate-900">
+        <View className="border-t border-slate-100 bg-white px-5 pb-6 pt-3 dark:border-slate-800 dark:bg-slate-900">
+          {footerComplianceHint && (
+            <View className="mb-2 flex-row items-center justify-center gap-1.5">
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: footerComplianceHint.ok ? '#10B981' : '#F59E0B',
+                }}
+              />
+              <Text
+                className="text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                numberOfLines={1}>
+                {footerComplianceHint.text}
+              </Text>
+            </View>
+          )}
           {actionButton()}
         </View>
       )}
@@ -2466,17 +2697,16 @@ export default function FieldIssueDetailScreen() {
         visible={showWorkFlow}
         animationType="slide"
         transparent={true}
-        onDismiss={() => {
-          // Trigger alert only after modal is fully dismissed to prevent iOS freezes
-          Alert.alert(
-            'Protocol Success',
-            `Resolution Protocol for Issue #${issue?.issueCode} has been successfully logged. Your data is now pending Unit Officer verification.`,
-            [{ text: 'Acknowledged', style: 'default' }]
-          );
-        }}
         onRequestClose={() => setShowWorkFlow(false)}>
         <WorkExecutionFlow
           issueId={issue.id}
+          userId={user?.id as Id<'users'> | undefined}
+          workCycle={issueVisitCompliance?.workCycle ?? rawIssue?.workCycle}
+          canCaptureNewEvidence={Boolean(issueVisitCompliance?.actions.uploadEvidence.allowed)}
+          canSubmitResolution={Boolean(issueVisitCompliance?.actions.submitResolution.allowed)}
+          captureBlockReason={issueVisitCompliance?.actions.uploadEvidence.message}
+          submitBlockReason={issueVisitCompliance?.actions.submitResolution.message}
+          existingDraft={rawIssue?.verificationDraft ?? null}
           previousWork={{
             afterPhotos: issue.afterPhotos,
             afterPhotosId: issue.afterPhotosId,
@@ -2490,9 +2720,141 @@ export default function FieldIssueDetailScreen() {
           }}
           status={issue.status}
           onClose={() => setShowWorkFlow(false)}
+          onRequireWorkCheckIn={() => {
+            setShowWorkFlow(false);
+            const uploadDecision = issueVisitCompliance?.actions.uploadEvidence;
+            const recPurpose =
+              uploadDecision?.recommendedPurpose ??
+              (issue.status === 'rework_required' ? 'rework' : 'continue_work');
+            if (uploadDecision?.requiresPurposeChange) {
+              siteVisitRef.current?.openChangePurposeModal({
+                recommendedPurpose: recPurpose,
+                contextMessage:
+                  'Switch your active visit purpose to Work / Continue Work / Rework to capture or replace evidence photos.',
+                onSuccess: () => setShowWorkFlow(true),
+              });
+            } else {
+              siteVisitRef.current?.openCheckInModal({
+                recommendedPurpose: recPurpose,
+                contextMessage: 'Check in on site to authorize capturing new before/after photos.',
+                onSuccess: () => setShowWorkFlow(true),
+              });
+            }
+          }}
+          onRequireCheckOut={() => {
+            setShowWorkFlow(false);
+            siteVisitRef.current?.openCheckOutModal({
+              contextMessage:
+                'Your draft photos and notes are saved. Check out with outcome "Work Completed" to unlock final submission.',
+              onSuccess: ({ outcome }) => {
+                if (outcome === 'work_completed') {
+                  setShowWorkFlow(true);
+                }
+              },
+            });
+          }}
           onSubmit={handleWorkFlowSubmit}
         />
       </Modal>
+
+      <SiteVisitEnforcementModal
+        visible={enforcementState.visible}
+        action={enforcementState.action}
+        decision={enforcementState.decision}
+        issueCode={issue.issueCode}
+        isRework={issue.status === 'rework_required'}
+        activeVisitPurposeLabel={
+          issueVisitCompliance?.activeVisit
+            ? getVisitPurposeLabel(
+                issueVisitCompliance.activeVisit.visitPurpose,
+                issueVisitCompliance.activeVisit.customPurpose
+              )
+            : null
+        }
+        conflictingIssueCode={activeVisitForOfficer?.issueSummary?.issueCode ?? null}
+        onCheckInNow={(recommendedPurpose) => {
+          const action = enforcementState.action;
+          setEnforcementState((prev) => ({ ...prev, visible: false }));
+          siteVisitRef.current?.openCheckInModal({
+            recommendedPurpose,
+            contextMessage:
+              action === 'start_work'
+                ? 'Verify presence at the issue site to Start Work.'
+                : 'Verify presence at the issue site to capture and upload resolution evidence.',
+            onSuccess: () => {
+              if (action === 'start_work') {
+                Alert.alert(
+                  'Site Check-In Verified',
+                  'Your on-site check-in is complete. Proceed to Start Work now?',
+                  [
+                    { text: 'Later', style: 'cancel' },
+                    { text: 'Start Work Now', onPress: () => setShowStartWorkConfirm(true) },
+                  ]
+                );
+              } else {
+                setShowWorkFlow(true);
+              }
+            },
+          });
+        }}
+        onChangePurpose={(recommendedPurpose) => {
+          const action = enforcementState.action;
+          setEnforcementState((prev) => ({ ...prev, visible: false }));
+          siteVisitRef.current?.openChangePurposeModal({
+            recommendedPurpose,
+            contextMessage:
+              action === 'start_work'
+                ? 'Update your active visit purpose to Start Work before beginning repair.'
+                : 'Update your active visit purpose to Work / Continue Work / Rework before uploading evidence.',
+            onSuccess: () => {
+              if (action === 'start_work') {
+                Alert.alert(
+                  'Visit Purpose Updated',
+                  'Your visit purpose has been updated. Proceed to Start Work now?',
+                  [
+                    { text: 'Later', style: 'cancel' },
+                    { text: 'Start Work Now', onPress: () => setShowStartWorkConfirm(true) },
+                  ]
+                );
+              } else {
+                setShowWorkFlow(true);
+              }
+            },
+          });
+        }}
+        onCheckOutNow={() => {
+          setEnforcementState((prev) => ({ ...prev, visible: false }));
+          siteVisitRef.current?.openCheckOutModal({
+            contextMessage:
+              'Complete site check-out with outcome "Work Completed" to submit resolution.',
+            onSuccess: ({ outcome }) => {
+              if (outcome === 'work_completed') {
+                setShowWorkFlow(true);
+              }
+            },
+          });
+        }}
+        onViewActiveVisit={() => {
+          setEnforcementState((prev) => ({ ...prev, visible: false }));
+          const targetIssueId = activeVisitForOfficer?.issueId;
+          if (targetIssueId && targetIssueId !== issue.id) {
+            navigation.navigate('FieldIssueDetail', { issueId: targetIssueId });
+          } else {
+            mainScrollRef.current?.scrollTo({
+              y: Math.max(0, siteVisitYRef.current - 16),
+              animated: true,
+            });
+          }
+        }}
+        onViewExceptionStatus={() => {
+          setEnforcementState((prev) => ({ ...prev, visible: false }));
+          mainScrollRef.current?.scrollTo({
+            y: Math.max(0, siteVisitYRef.current - 16),
+            animated: true,
+          });
+        }}
+        onClose={() => setEnforcementState((prev) => ({ ...prev, visible: false }))}
+      />
 
       <CitizenMessagingInterface
         visible={showMessaging}

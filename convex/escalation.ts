@@ -2,6 +2,7 @@ import { query, mutation } from './_generated/server';
 import { v } from 'convex/values';
 import { auditIssueActionMobile } from './mobileAuditLogger';
 import { Id } from './_generated/dataModel';
+import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
 
 // Helper function to resolve the admin's database user ID
 async function resolveAdminUserId(ctx: any, adminUserIdStr: any) {
@@ -664,8 +665,15 @@ export const reassignIssueOfficer = mutation({
         currentActiveIssues: assigned.length,
       });
 
+      const isFoReplaced = Boolean(oldFo && oldFo !== (profile as any).userId);
+      const nextWorkCycle = isFoReplaced
+        ? resolveIssueWorkCycle(issue) + 1
+        : resolveIssueWorkCycle(issue);
+
       await ctx.db.patch(args.issueId, {
         assignedFieldOfficer: (profile as any).userId,
+        workCycle: nextWorkCycle,
+        ...(isFoReplaced ? { verificationDraft: undefined } : {}),
         escalation: issue.escalation
           ? {
               ...issue.escalation,
@@ -677,6 +685,15 @@ export const reassignIssueOfficer = mutation({
             }
           : undefined,
       });
+
+      if (oldFo && oldFo !== (profile as any).userId) {
+        await autoCloseActiveVisitForIssue(ctx, {
+          issue,
+          reason: 'Automatically cancelled: issue reassigned to another Field Officer.',
+          performedByUserId: adminDbId,
+          performerRole: 'admin',
+        });
+      }
 
       await ctx.db.insert('escalationResolutionActions', {
         issueId: args.issueId,

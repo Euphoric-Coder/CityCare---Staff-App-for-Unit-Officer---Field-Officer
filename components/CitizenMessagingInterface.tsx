@@ -16,9 +16,8 @@ import {
   Keyboard,
   PanResponder,
 } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 import {
   X,
   Send,
@@ -26,13 +25,12 @@ import {
   User,
   Phone,
   CheckCheck,
-  Check,
-  Tag,
   Clock,
   Sparkles,
   Info,
 } from 'lucide-react-native';
-import { CitizenMessage, Issue } from 'lib/types';
+import { CitizenMessage } from 'lib/types';
+import { formatIssueCategoryLabel, getIssueStatusPresentation } from 'lib/issueStatus';
 import { useUser } from 'context/UserContext';
 import { useMutation, useQuery } from 'convex/react';
 import { Id } from 'convex/_generated/dataModel';
@@ -61,7 +59,9 @@ function formatDateDivider(createdAt: string | number): string {
 function shouldShowDateDivider(messages: CitizenMessage[], index: number): boolean {
   if (index === 0) return true;
   const curr = new Date(messages[index].createdAt || messages[index].timestamp).toDateString();
-  const prev = new Date(messages[index - 1].createdAt || messages[index - 1].timestamp).toDateString();
+  const prev = new Date(
+    messages[index - 1].createdAt || messages[index - 1].timestamp
+  ).toDateString();
   return curr !== prev;
 }
 
@@ -92,31 +92,51 @@ function MessageBubble({ message, isOwn, showAvatar, isDark }: MessageBubbleProp
             colors={['#0D9488', '#0F766E']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
-            style={styles.ownBubble}
-            className="border border-teal-500/30">
-            <Text className="text-[15px] font-medium leading-[22px] text-white">
+            style={[
+              styles.ownBubble,
+              {
+                borderWidth: 1,
+                borderColor: 'rgba(45, 212, 191, 0.35)',
+                overflow: 'hidden',
+              },
+            ]}>
+            <Text
+              style={{ backgroundColor: 'transparent' }}
+              className="text-[15px] font-medium leading-[22px] text-white">
               {message.text}
             </Text>
             <View className="mt-1.5 flex-row items-center justify-end gap-1.5">
-              <Text className="text-[10px] font-bold text-teal-100/80">
+              <Text
+                style={{ backgroundColor: 'transparent' }}
+                className="text-[10px] font-bold text-teal-100/85">
                 {formatTime(message.createdAt || message.timestamp)}
               </Text>
               {message.read ? (
                 <CheckCheck size={14} color="#5EEAD4" strokeWidth={2.5} />
               ) : (
-                <CheckCheck size={14} color="rgba(255,255,255,0.6)" strokeWidth={2.5} />
+                <CheckCheck size={14} color="rgba(255,255,255,0.65)" strokeWidth={2.5} />
               )}
             </View>
           </LinearGradient>
         ) : (
           <View
-            style={styles.citizenBubble}
-            className="border border-slate-200/80 bg-white shadow-sm dark:border-slate-700/80 dark:bg-slate-800/90">
-            <Text className="text-[15px] font-medium leading-[22px] text-slate-800 dark:text-slate-100">
+            style={[
+              styles.citizenBubble,
+              {
+                backgroundColor: isDark ? '#1E293B' : '#FFFFFF',
+                borderColor: isDark ? '#334155' : '#E2E8F0',
+                borderWidth: 1,
+              },
+            ]}>
+            <Text
+              style={{ backgroundColor: 'transparent', color: isDark ? '#F1F5F9' : '#1E293B' }}
+              className="text-[15px] font-medium leading-[22px]">
               {message.text}
             </Text>
             <View className="mt-1.5 flex-row items-center justify-start gap-1.5">
-              <Text className="text-[10px] font-bold text-slate-400 dark:text-slate-500">
+              <Text
+                style={{ backgroundColor: 'transparent', color: isDark ? '#94A3B8' : '#64748B' }}
+                className="text-[10px] font-bold">
                 {formatTime(message.createdAt || message.timestamp)}
               </Text>
             </View>
@@ -249,239 +269,501 @@ export default function CitizenMessagingInterface({
     }
   };
 
-  const STATUS_COLOR: Record<string, string> = {
-    Assigned: '#3B82F6',
-    'In Progress': '#F59E0B',
-    'Pending UO Verification': '#8B5CF6',
-    'Rework Required': '#EF4444',
-    Closed: '#94A3B8',
-  };
-  const statusColor = STATUS_COLOR[issue.status] ?? '#64748B';
+  const statusMeta = getIssueStatusPresentation(issue?.status);
+  const categoryLabel = formatIssueCategoryLabel(issue?.category);
+  const statusPillBg = isDark ? statusMeta.bgDark : statusMeta.bgLight;
+  const statusPillBorder = isDark ? statusMeta.borderDark : statusMeta.borderLight;
+  const statusPillText = isDark ? statusMeta.textDark : statusMeta.textLight;
+  const issueRefCode =
+    issue?.issueCode || (issue?.id ? String(issue.id).slice(0, 8).toUpperCase() : 'ISSUE');
+  const issueLocationText =
+    issue?.location ||
+    [issue?.address, issue?.city].filter(Boolean).join(', ') ||
+    'Location unavailable';
+  const canSend = Boolean(inputText.trim());
 
   return (
-    <Modal visible={visible} transparent={true} animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent={true}
+      statusBarTranslucent
+      animationType="slide"
+      onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
         <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
 
         <View
           style={[
             styles.panelContainer,
-            { marginTop: insets.top + (Platform.OS === 'ios' ? 20 : 60) },
+            { marginTop: insets.top + (Platform.OS === 'ios' ? 20 : 48) },
             isDark ? styles.panelDark : styles.panelLight,
           ]}>
-          {/* ── Breathtaking Mesh Gradient Background ── */}
-          <View style={StyleSheet.absoluteFill} className="overflow-hidden">
-            <View className="absolute -left-20 -top-20 h-[300px] w-[300px] rounded-full bg-teal-400/20 dark:bg-teal-600/20" />
-            <View className="absolute -bottom-32 -right-20 h-[400px] w-[400px] rounded-full bg-blue-400/20 dark:bg-blue-800/20" />
-            <View className="absolute right-10 top-1/3 h-[250px] w-[250px] rounded-full bg-emerald-400/15 dark:bg-emerald-600/15" />
-            <BlurView
-              intensity={120}
-              tint={isDark ? 'dark' : 'light'}
-              style={StyleSheet.absoluteFill}
+          {/* Subtle decorative surface accents strictly inside opaque modal sheet */}
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}>
+            <View
+              style={{
+                position: 'absolute',
+                left: -90,
+                top: -60,
+                width: 260,
+                height: 260,
+                borderRadius: 130,
+                backgroundColor: isDark ? 'rgba(20, 184, 166, 0.08)' : 'rgba(20, 184, 166, 0.08)',
+              }}
+            />
+            <View
+              style={{
+                position: 'absolute',
+                right: -90,
+                bottom: -110,
+                width: 320,
+                height: 320,
+                borderRadius: 160,
+                backgroundColor: isDark ? 'rgba(59, 130, 246, 0.07)' : 'rgba(56, 189, 248, 0.07)',
+              }}
             />
           </View>
 
           <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={{ flex: 1 }}>
-            <View className="flex-1">
-              {/* ── Breathtaking Header ── */}
-              <View>
-                <LinearGradient
-                  colors={
-                    isDark
-                      ? ['#115E59', '#0D9488', 'transparent']
-                      : ['#0D9488', '#0F766E', 'transparent']
-                  }
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 0, y: 1 }}
-                  style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 32 }}>
-                  {/* Modal Drag Handle */}
+            <View style={{ flex: 1 }}>
+              {/* ── Header ── */}
+              <LinearGradient
+                colors={isDark ? ['#0F766E', '#115E59'] : ['#0D9488', '#0F766E']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 34 }}>
+                {/* Modal Drag Handle */}
+                <View
+                  {...panResponder.panHandlers}
+                  style={{
+                    width: '100%',
+                    alignItems: 'center',
+                    paddingVertical: 8,
+                    marginBottom: 4,
+                  }}>
                   <View
-                    {...panResponder.panHandlers}
-                    className="-mt-4 mb-2 w-full items-center py-4">
-                    <View className="h-1.5 w-12 rounded-full bg-white/40" />
-                  </View>
+                    style={{
+                      width: 48,
+                      height: 5,
+                      borderRadius: 9999,
+                      backgroundColor: 'rgba(255,255,255,0.42)',
+                    }}
+                  />
+                </View>
 
-                  <View className="w-full flex-row items-center justify-between">
-                    <View className="flex-1 flex-row items-center gap-3.5 pr-2">
-                      <TouchableOpacity
-                        onPress={onClose}
-                        activeOpacity={0.7}
-                        className="h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-white/20 shadow-sm">
-                        <X size={20} color="#FFFFFF" strokeWidth={2.5} />
-                      </TouchableOpacity>
+                <View
+                  style={{
+                    width: '100%',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}>
+                  <View
+                    style={{
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 12,
+                      paddingRight: 8,
+                    }}>
+                    <TouchableOpacity
+                      onPress={onClose}
+                      activeOpacity={0.7}
+                      style={styles.headerActionBtn}>
+                      <X size={20} color="#FFFFFF" strokeWidth={2.5} />
+                    </TouchableOpacity>
 
-                      <View className="relative">
-                        {citizenAvatar ? (
-                          <Image source={{ uri: citizenAvatar }} style={styles.headerAvatar} />
-                        ) : (
-                          <View
-                            style={styles.headerAvatar}
-                            className="items-center justify-center border border-white/30 bg-white/25 shadow-sm">
-                            <User size={22} color="#FFFFFF" strokeWidth={2.5} />
-                          </View>
-                        )}
-                        {/* Pulsating / Glowing Online Badge */}
-                        <View className="shadow-xs absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-teal-800 bg-emerald-400" />
-                      </View>
-
-                      <View className="flex-1 justify-center">
-                        <View className="flex-row items-center gap-1.5">
-                          <Text
-                            className="text-[17px] font-black tracking-tight text-white"
-                            numberOfLines={1}>
-                            {citizenName}
-                          </Text>
-                          <View className="rounded-full border border-white/20 bg-white/20 px-2 py-0.5">
-                            <Text className="text-[9px] font-extrabold uppercase tracking-wider text-white">
-                              Citizen
-                            </Text>
-                          </View>
+                    <View style={{ position: 'relative' }}>
+                      {citizenAvatar ? (
+                        <Image source={{ uri: citizenAvatar }} style={styles.headerAvatar} />
+                      ) : (
+                        <View
+                          style={[
+                            styles.headerAvatar,
+                            {
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              backgroundColor: 'rgba(255,255,255,0.2)',
+                            },
+                          ]}>
+                          <User size={22} color="#FFFFFF" strokeWidth={2.5} />
                         </View>
-
-                        <View className="mt-0.5 flex-row items-center gap-1.5">
-                          <View className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
-                          <Text className="text-[11px] font-bold tracking-wide text-teal-100">
-                            Active Now
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    <View className="flex-row items-center gap-2">
-                      <TouchableOpacity
-                        onPress={() => {
-                          if (issue.citizenPhone) {
-                            Linking.openURL(`tel:${issue.citizenPhone}`);
-                          } else {
-                            Alert.alert('Unavailable', 'Citizen phone number is not available.');
-                          }
-                        }}
-                        activeOpacity={0.7}
-                        className="h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-white/20 shadow-sm">
-                        <Phone size={18} color="#FFFFFF" strokeWidth={2.5} />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => {
-                          Alert.alert(
-                            'Issue Intelligence Details',
-                            `Title: ${issue.title}\n\nCategory: ${issue.category}\nStatus: ${issue.status.toUpperCase()}\nCitizen: ${issue.citizenName} (${issue.citizenPhone})\nLocation: ${issue.location ?? issue.address ?? 'N/A'}\n\nDescription:\n${issue.description ?? 'No description provided.'}`
-                          );
-                        }}
-                        activeOpacity={0.7}
-                        className="h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-white/20 shadow-sm">
-                        <Info size={18} color="#FFFFFF" strokeWidth={2.5} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </LinearGradient>
-              </View>
-
-              {/* ── Floating Intelligence Pod ── */}
-              <View className="-mt-6 mb-2 px-4">
-                <BlurView
-                  intensity={80}
-                  tint={isDark ? 'dark' : 'light'}
-                  className="gap-2.5 overflow-hidden rounded-2xl border border-white/40 bg-white/40 px-4 py-3.5 shadow-lg dark:border-white/10 dark:bg-black/40">
-                  {/* Top Row: Pills */}
-                  <View className="w-full flex-row items-center justify-between">
-                    <View className="flex-row items-center gap-2">
+                      )}
                       <View
-                        className="rounded-xl border px-3 py-1"
                         style={{
-                          backgroundColor: statusColor + '20',
-                          borderColor: statusColor + '50',
+                          position: 'absolute',
+                          bottom: 0,
+                          right: 0,
+                          width: 13,
+                          height: 13,
+                          borderRadius: 7,
+                          borderWidth: 2,
+                          borderColor: '#0F766E',
+                          backgroundColor: '#34D399',
+                        }}
+                      />
+                    </View>
+
+                    <View style={{ flex: 1, justifyContent: 'center' }}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          flexWrap: 'wrap',
                         }}>
                         <Text
-                          className="text-[11px] font-black uppercase tracking-wider"
-                          style={{ color: statusColor }}>
-                          {issue.status.toUpperCase()}
+                          style={{
+                            flexShrink: 1,
+                            fontSize: 17,
+                            fontWeight: '900',
+                            color: '#FFFFFF',
+                            backgroundColor: 'transparent',
+                          }}
+                          numberOfLines={1}>
+                          {citizenName}
+                        </Text>
+                        <View
+                          style={{
+                            borderRadius: 9999,
+                            borderWidth: 1,
+                            borderColor: 'rgba(255,255,255,0.28)',
+                            backgroundColor: 'rgba(255,255,255,0.18)',
+                            paddingHorizontal: 8,
+                            paddingVertical: 2,
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 9,
+                              fontWeight: '800',
+                              letterSpacing: 0.6,
+                              textTransform: 'uppercase',
+                              color: '#FFFFFF',
+                              backgroundColor: 'transparent',
+                            }}>
+                            Citizen
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View
+                        style={{
+                          marginTop: 2,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}>
+                        <View
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: 3,
+                            backgroundColor: '#6EE7B7',
+                          }}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: '#CCFBF1',
+                            backgroundColor: 'transparent',
+                          }}>
+                          Active Now
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        if (issue.citizenPhone) {
+                          Linking.openURL(`tel:${issue.citizenPhone}`);
+                        } else {
+                          Alert.alert('Unavailable', 'Citizen phone number is not available.');
+                        }
+                      }}
+                      activeOpacity={0.7}
+                      style={styles.headerActionBtn}>
+                      <Phone size={18} color="#FFFFFF" strokeWidth={2.5} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => {
+                        Alert.alert(
+                          'Issue Intelligence Details',
+                          `Title: ${issue.title}\n\nCategory: ${categoryLabel}\nStatus: ${statusMeta.label}\nCitizen: ${issue.citizenName} (${issue.citizenPhone || 'N/A'})\nLocation: ${issueLocationText}\n\nDescription:\n${issue.description ?? 'No description provided.'}`
+                        );
+                      }}
+                      activeOpacity={0.7}
+                      style={styles.headerActionBtn}>
+                      <Info size={18} color="#FFFFFF" strokeWidth={2.5} />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </LinearGradient>
+
+              {/* ── Issue Summary Card (Opaque Surface Overlapping Header Cleanly) ── */}
+              <View style={{ marginTop: -20, marginBottom: 8, paddingHorizontal: 16 }}>
+                <View
+                  style={[
+                    styles.issueSummaryCard,
+                    {
+                      backgroundColor: isDark ? '#151F32' : '#FFFFFF',
+                      borderColor: isDark ? '#273549' : '#E2E8F0',
+                    },
+                  ]}>
+                  {/* Top Row: Wrapping Status, Category & Message Count Pills */}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexShrink: 1,
+                      }}>
+                      <View
+                        style={[
+                          styles.metaBadge,
+                          {
+                            backgroundColor: statusPillBg,
+                            borderColor: statusPillBorder,
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '800',
+                            color: statusPillText,
+                            backgroundColor: 'transparent',
+                          }}>
+                          {statusMeta.label}
                         </Text>
                       </View>
 
-                      <View className="rounded-xl border border-slate-200/50 bg-slate-100/50 px-2.5 py-1 dark:border-slate-700/50 dark:bg-slate-800/50">
-                        <Text className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                          {issue.category}
+                      <View
+                        style={[
+                          styles.metaBadge,
+                          {
+                            backgroundColor: isDark ? '#1E293B' : '#F1F5F9',
+                            borderColor: isDark ? '#334155' : '#CBD5E1',
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: isDark ? '#E2E8F0' : '#334155',
+                            backgroundColor: 'transparent',
+                          }}>
+                          {categoryLabel}
                         </Text>
                       </View>
                     </View>
 
-                    <View className="flex-row items-center gap-1.5 rounded-full border border-slate-200/50 bg-slate-100/50 px-3 py-1 dark:border-slate-700/50 dark:bg-slate-800/50">
-                      <MessageCircle size={13} color="#0D9488" strokeWidth={2.5} />
-                      <Text className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                    <View
+                      style={[
+                        styles.metaBadge,
+                        {
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          backgroundColor: isDark ? '#1E293B' : '#F1F5F9',
+                          borderColor: isDark ? '#334155' : '#CBD5E1',
+                        },
+                      ]}>
+                      <MessageCircle
+                        size={12}
+                        color={isDark ? '#2DD4BF' : '#0D9488'}
+                        strokeWidth={2.5}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '800',
+                          color: isDark ? '#E2E8F0' : '#334155',
+                          backgroundColor: 'transparent',
+                        }}>
                         {messages.length} {messages.length === 1 ? 'Msg' : 'Msgs'}
                       </Text>
                     </View>
                   </View>
 
-                  {/* Bottom Row: Text Stack */}
-                  <View className="gap-1 pl-0.5">
+                  {/* Issue Details Stack */}
+                  <View style={{ gap: 4 }}>
                     <Text
-                      className="text-[15px] font-extrabold leading-[22px] text-slate-900 dark:text-white"
-                      numberOfLines={3}>
-                      {issue.title}
+                      style={{
+                        fontSize: 15,
+                        fontWeight: '800',
+                        lineHeight: 21,
+                        color: isDark ? '#F8FAFC' : '#0F172A',
+                        backgroundColor: 'transparent',
+                      }}>
+                      {issue?.title}
                     </Text>
                     <Text
-                      className="text-[12px] font-bold text-teal-700 dark:text-teal-400"
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: isDark ? '#2DD4BF' : '#0F766E',
+                        backgroundColor: 'transparent',
+                      }}
                       numberOfLines={1}>
-                      #{issue.id.slice(0, 8).toUpperCase()}
+                      #{issueRefCode}
                     </Text>
                     <Text
-                      className="text-[11px] font-medium text-slate-600 dark:text-slate-400"
-                      numberOfLines={2}>
-                      {issue.location ?? `${issue.address ?? ''} ${issue.city ?? ''}`}
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '500',
+                        lineHeight: 17,
+                        color: isDark ? '#94A3B8' : '#475569',
+                        backgroundColor: 'transparent',
+                      }}>
+                      {issueLocationText}
                     </Text>
                   </View>
-                </BlurView>
+                </View>
               </View>
 
               {/* ── Messages ── */}
               <ScrollView
                 ref={scrollRef}
-                className="flex-1 bg-transparent"
-                contentContainerStyle={styles.scrollContent}
+                style={{ flex: 1, backgroundColor: 'transparent' }}
+                contentContainerStyle={[
+                  styles.scrollContent,
+                  messages.length === 0 && styles.emptyScrollContent,
+                ]}
                 showsVerticalScrollIndicator={false}
-                onLayout={() => scrollRef.current?.scrollToEnd({ animated: true })}
-                onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}>
-                {messages.map((msg, index) => {
-                  const isOwn = msg.senderId === currentUserId;
-                  const nextMsg = messages[index + 1];
-                  const showAvatar = !nextMsg || nextMsg.senderId !== msg.senderId;
-                  const showDivider = shouldShowDateDivider(messages, index);
-
-                  return (
-                    <View key={msg.id}>
-                      {showDivider && (
-                        <View className="my-5 items-center">
-                          <View className="shadow-xs flex-row items-center gap-2 rounded-full border border-slate-200/80 bg-white/80 px-4 py-1.5 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-900/80">
-                            <Clock size={12} color="#0D9488" strokeWidth={2.5} />
-                            <Text className="text-[11px] font-extrabold uppercase tracking-[0.15em] text-slate-600 dark:text-slate-400">
-                              {formatDateDivider(msg.createdAt || msg.timestamp)}
-                            </Text>
-                          </View>
-                        </View>
-                      )}
-                      <MessageBubble
-                        message={msg}
-                        isOwn={isOwn}
-                        showAvatar={showAvatar}
-                        isDark={isDark}
+                keyboardShouldPersistTaps="handled"
+                onLayout={() => scrollRef.current?.scrollToEnd({ animated: false })}
+                onContentSizeChange={() => {
+                  if (messages.length > 0) {
+                    scrollRef.current?.scrollToEnd({ animated: false });
+                  }
+                }}>
+                {messages.length === 0 ? (
+                  <View style={styles.emptyStateContainer}>
+                    <View
+                      style={[
+                        styles.emptyIconCircle,
+                        {
+                          backgroundColor: isDark ? '#132A2E' : '#CCFBF1',
+                          borderColor: isDark ? '#115E59' : '#99F6E4',
+                        },
+                      ]}>
+                      <MessageCircle
+                        size={24}
+                        color={isDark ? '#5EEAD4' : '#0F766E'}
+                        strokeWidth={2.2}
                       />
                     </View>
-                  );
-                })}
+                    <Text
+                      style={{
+                        fontSize: 15,
+                        fontWeight: '800',
+                        color: isDark ? '#E2E8F0' : '#1E293B',
+                        marginBottom: 4,
+                        textAlign: 'center',
+                        backgroundColor: 'transparent',
+                      }}>
+                      No messages yet
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '500',
+                        lineHeight: 19,
+                        color: isDark ? '#94A3B8' : '#64748B',
+                        textAlign: 'center',
+                        maxWidth: 260,
+                        backgroundColor: 'transparent',
+                      }}>
+                      Start a conversation with the citizen regarding this issue.
+                    </Text>
+                  </View>
+                ) : (
+                  messages.map((msg, index) => {
+                    const isOwn = msg.senderId === currentUserId;
+                    const nextMsg = messages[index + 1];
+                    const showAvatar = !nextMsg || nextMsg.senderId !== msg.senderId;
+                    const showDivider = shouldShowDateDivider(messages, index);
+
+                    return (
+                      <View key={msg.id}>
+                        {showDivider && (
+                          <View style={{ marginVertical: 16, alignItems: 'center' }}>
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 6,
+                                borderRadius: 9999,
+                                borderWidth: 1,
+                                borderColor: isDark ? '#273549' : '#E2E8F0',
+                                backgroundColor: isDark ? '#151F32' : '#FFFFFF',
+                                paddingHorizontal: 14,
+                                paddingVertical: 6,
+                              }}>
+                              <Clock
+                                size={12}
+                                color={isDark ? '#2DD4BF' : '#0D9488'}
+                                strokeWidth={2.5}
+                              />
+                              <Text
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: '800',
+                                  letterSpacing: 1.1,
+                                  textTransform: 'uppercase',
+                                  color: isDark ? '#94A3B8' : '#475569',
+                                  backgroundColor: 'transparent',
+                                }}>
+                                {formatDateDivider(msg.createdAt || msg.timestamp)}
+                              </Text>
+                            </View>
+                          </View>
+                        )}
+                        <MessageBubble
+                          message={msg}
+                          isOwn={isOwn}
+                          showAvatar={showAvatar}
+                          isDark={isDark}
+                        />
+                      </View>
+                    );
+                  })
+                )}
               </ScrollView>
 
-              {/* ── Floating AI Quick Replies & Input Container ── */}
+              {/* ── Suggested Replies & Composer Footer ── */}
               <View
-                className="px-3"
-                style={{ paddingBottom: Math.max(insets.bottom, 12), paddingTop: 8 }}>
+                style={[
+                  styles.composerFooter,
+                  {
+                    backgroundColor: isDark ? '#0F172A' : '#F1F5F9',
+                    borderTopColor: isDark ? '#1E293B' : '#E2E8F0',
+                    paddingBottom: Math.max(insets.bottom, 12),
+                  },
+                ]}>
                 {/* Quick Replies */}
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={{ gap: 8, paddingHorizontal: 4, paddingBottom: 12 }}>
+                  contentContainerStyle={{
+                    gap: 8,
+                    paddingLeft: 12,
+                    paddingRight: 20,
+                    paddingBottom: 10,
+                  }}>
                   {[
                     'We will be there shortly to resolve this.',
                     'Work has officially started on location.',
@@ -493,74 +775,103 @@ export default function CitizenMessagingInterface({
                       key={reply}
                       onPress={() => {
                         setInputText(reply);
-                        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+                        if (messages.length > 0) {
+                          setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+                        }
                       }}
-                      activeOpacity={0.7}
-                      className="flex-row items-center gap-1.5 rounded-full border border-teal-500/20 bg-white/70 px-3.5 py-2 shadow-sm dark:border-teal-400/20 dark:bg-black/50">
-                      <Sparkles size={12} color="#0D9488" strokeWidth={2.5} />
-                      <Text className="text-[12px] font-bold text-teal-900 dark:text-teal-200">
+                      activeOpacity={0.75}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        borderRadius: 9999,
+                        borderWidth: 1,
+                        borderColor: isDark ? '#115E59' : '#CBD5E1',
+                        backgroundColor: isDark ? '#152236' : '#FFFFFF',
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                      }}>
+                      <Sparkles
+                        size={12}
+                        color={isDark ? '#2DD4BF' : '#0D9488'}
+                        strokeWidth={2.5}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: isDark ? '#CCFBF1' : '#0F766E',
+                          backgroundColor: 'transparent',
+                        }}>
                         {reply}
                       </Text>
                     </TouchableOpacity>
                   ))}
                 </ScrollView>
 
-                {/* Floating Glass Input Bar */}
-                <View
-                  style={[
-                    styles.inputBarWrapper,
-                    {
-                      borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)',
-                      backgroundColor: isDark ? 'rgba(15,23,42,0.72)' : 'rgba(255,255,255,0.65)',
-                    },
-                  ]}>
-                  <BlurView
-                    intensity={80}
-                    tint={isDark ? 'dark' : 'light'}
-                    style={StyleSheet.absoluteFill}
-                  />
+                {/* Opaque Composer Bar */}
+                <View style={{ paddingHorizontal: 12 }}>
                   <View
                     style={[
-                      styles.inputFieldWrap,
+                      styles.inputBarWrapper,
                       {
-                        borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(226,232,240,0.85)',
-                        backgroundColor: isDark ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.88)',
+                        borderColor: isDark ? '#334155' : '#CBD5E1',
+                        backgroundColor: isDark ? '#1E293B' : '#FFFFFF',
                       },
                     ]}>
-                    <TextInput
-                      value={inputText}
-                      onChangeText={setInputText}
-                      onFocus={() => {
-                        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 150);
-                      }}
-                      placeholder="Message citizen..."
-                      placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
-                      multiline
-                      scrollEnabled={true}
-                      maxLength={500}
+                    <View
                       style={[
-                        styles.textInput,
-                        { color: isDark ? '#F1F5F9' : '#0F172A' },
-                      ]}
-                    />
-                  </View>
+                        styles.inputFieldWrap,
+                        {
+                          borderColor: isDark ? '#273549' : '#E2E8F0',
+                          backgroundColor: isDark ? '#0F172A' : '#F8FAFC',
+                        },
+                      ]}>
+                      <TextInput
+                        value={inputText}
+                        onChangeText={setInputText}
+                        onFocus={() => {
+                          if (messages.length > 0) {
+                            setTimeout(
+                              () => scrollRef.current?.scrollToEnd({ animated: true }),
+                              150
+                            );
+                          }
+                        }}
+                        placeholder="Message citizen..."
+                        placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+                        multiline
+                        scrollEnabled={true}
+                        maxLength={500}
+                        style={[styles.textInput, { color: isDark ? '#F1F5F9' : '#0F172A' }]}
+                      />
+                    </View>
 
-                  <TouchableOpacity
-                    onPress={handleSend}
-                    disabled={!inputText.trim()}
-                    activeOpacity={0.8}
-                    style={[
-                      styles.sendBtn,
-                      { opacity: inputText.trim() ? 1 : 0.4, marginBottom: 0 },
-                    ]}>
-                    <LinearGradient
-                      colors={['#0D9488', '#0F766E']}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 1 }}
-                      style={styles.sendGrad}>
-                      <Send size={18} color="#FFFFFF" strokeWidth={2.5} style={{ marginLeft: 2 }} />
-                    </LinearGradient>
-                  </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={handleSend}
+                      disabled={!canSend}
+                      activeOpacity={0.8}
+                      style={[styles.sendBtn, !canSend && { shadowOpacity: 0, elevation: 0 }]}>
+                      <LinearGradient
+                        colors={
+                          canSend
+                            ? ['#0D9488', '#0F766E']
+                            : isDark
+                              ? ['#334155', '#334155']
+                              : ['#CBD5E1', '#CBD5E1']
+                        }
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.sendGrad}>
+                        <Send
+                          size={18}
+                          color={canSend ? '#FFFFFF' : isDark ? '#94A3B8' : '#FFFFFF'}
+                          strokeWidth={2.5}
+                          style={{ marginLeft: 2 }}
+                        />
+                      </LinearGradient>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
             </View>
@@ -574,80 +885,134 @@ export default function CitizenMessagingInterface({
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(2, 6, 23, 0.58)',
     justifyContent: 'flex-end',
   },
   panelContainer: {
     flex: 1,
     width: '100%',
-    borderTopLeftRadius: 40,
-    borderTopRightRadius: 40,
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
     overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderTopWidth: 1,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
   },
   panelLight: {
-    backgroundColor: 'rgba(255,255,255,0.95)',
+    backgroundColor: '#F8FAFC',
+    borderColor: '#E2E8F0',
   },
   panelDark: {
-    backgroundColor: 'rgba(15,23,42,0.9)',
+    backgroundColor: '#0B1220',
+    borderColor: '#1E293B',
   },
-  headerGrad: {
-    flexDirection: 'row',
+  headerActionBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.18)',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    justifyContent: 'center',
   },
   headerAvatar: {
     width: 44,
     height: 44,
     borderRadius: 22,
     borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.4)',
+    borderColor: 'rgba(255,255,255,0.45)',
+  },
+  issueSummaryCard: {
+    gap: 10,
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  metaBadge: {
+    borderRadius: 9999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    alignSelf: 'flex-start',
   },
   scrollContent: {
     paddingHorizontal: 16,
-    paddingVertical: 20,
+    paddingVertical: 16,
     gap: 4,
+  },
+  emptyScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  emptyStateContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 32,
+  },
+  emptyIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
   },
   ownBubble: {
     backgroundColor: '#0D9488',
-    borderRadius: 24,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     shadowColor: '#0D9488',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 6,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    elevation: 3,
   },
   citizenBubble: {
-    borderRadius: 24,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
+  },
+  composerFooter: {
+    borderTopWidth: 1,
+    paddingTop: 10,
   },
   inputBarWrapper: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 10,
-    borderRadius: 32,
+    borderRadius: 30,
     borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     overflow: 'hidden',
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.08,
-    shadowRadius: 14,
-    elevation: 6,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 3,
   },
   inputFieldWrap: {
     flex: 1,
-    minHeight: 48,
+    minHeight: 46,
     justifyContent: 'center',
     borderRadius: 24,
     borderWidth: 1,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 2,
   },
   textInput: {
@@ -656,22 +1021,23 @@ const styles = StyleSheet.create({
     maxHeight: 120,
     paddingTop: Platform.OS === 'ios' ? 10 : 8,
     paddingBottom: Platform.OS === 'ios' ? 10 : 8,
+    backgroundColor: 'transparent',
   },
   sendBtn: {
     borderRadius: 24,
     overflow: 'hidden',
-    width: 48,
-    height: 48,
+    width: 46,
+    height: 46,
     flexShrink: 0,
     shadowColor: '#0D9488',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 3,
   },
   sendGrad: {
-    width: 48,
-    height: 48,
+    width: 46,
+    height: 46,
     alignItems: 'center',
     justifyContent: 'center',
   },

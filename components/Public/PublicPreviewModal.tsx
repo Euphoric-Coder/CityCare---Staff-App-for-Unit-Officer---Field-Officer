@@ -1,35 +1,23 @@
 import React from 'react';
-import {
-  View,
-  Text,
-  TouchableOpacity,
-  Image,
-  Modal,
-  ScrollView,
-  StyleSheet,
-  Dimensions,
-} from 'react-native';
+import { View, Text, TouchableOpacity, Image, Modal, ScrollView, StyleSheet } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 import {
-  X,
   Globe,
   MapPin,
-  Calendar,
   CircleCheck as CheckCircle2,
   CircleX as XCircle,
   Tag,
-  Eye,
   ShieldCheck,
   ArrowLeft,
   Info,
   Clock,
-  CheckCircle,
   FileText,
   ImageIcon,
   Quote,
 } from 'lucide-react-native';
-import { PublicIssue, IssueCategory } from '../../lib/types';
+import { PublicIssue } from '../../lib/types';
+import { formatIssueCategoryLabel, getIssueStatusPresentation } from '../../lib/issueStatus';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 interface PublicPreviewModalProps {
@@ -38,17 +26,129 @@ interface PublicPreviewModalProps {
   onClose: () => void;
 }
 
-const { width } = Dimensions.get('window');
-
-const CATEGORY_COLORS: Record<IssueCategory, { color: string; bg: string; darkBg: string }> = {
-  Pothole: { color: '#D97706', bg: '#FEF3C7', darkBg: '#451a03' },
-  'Street Light': { color: '#CA8A04', bg: '#FEF9C3', darkBg: '#422006' },
-  'Waste Management': { color: '#16A34A', bg: '#DCFCE7', darkBg: '#14532d' },
-  'Water Supply': { color: '#2563EB', bg: '#DBEAFE', darkBg: '#1e3a5f' },
-  Drainage: { color: '#0284C7', bg: '#E0F2FE', darkBg: '#0c2d4a' },
-  'Road Repair': { color: '#DB2777', bg: '#FCE7F3', darkBg: '#4a0d2a' },
-  'Park Maintenance': { color: '#059669', bg: '#D1FAE5', darkBg: '#064e3b' },
-  'Public Safety': { color: '#DC2626', bg: '#FEE2E2', darkBg: '#450a0a' },
+const CATEGORY_COLORS: Record<
+  string,
+  {
+    color: string;
+    darkColor: string;
+    bg: string;
+    darkBg: string;
+    border: string;
+    darkBorder: string;
+  }
+> = {
+  pothole: {
+    color: '#B45309',
+    darkColor: '#FBBF24',
+    bg: '#FEF3C7',
+    darkBg: '#2E1E08',
+    border: '#FCD34D',
+    darkBorder: '#78350F',
+  },
+  street_light: {
+    color: '#A16207',
+    darkColor: '#FDE047',
+    bg: '#FEF9C3',
+    darkBg: '#2B2107',
+    border: '#FDE047',
+    darkBorder: '#713F12',
+  },
+  electricity: {
+    color: '#A16207',
+    darkColor: '#FDE047',
+    bg: '#FEF9C3',
+    darkBg: '#2B2107',
+    border: '#FDE047',
+    darkBorder: '#713F12',
+  },
+  waste_management: {
+    color: '#15803D',
+    darkColor: '#4ADE80',
+    bg: '#DCFCE7',
+    darkBg: '#0E2E1C',
+    border: '#86EFAC',
+    darkBorder: '#166534',
+  },
+  solid_waste: {
+    color: '#15803D',
+    darkColor: '#4ADE80',
+    bg: '#DCFCE7',
+    darkBg: '#0E2E1C',
+    border: '#86EFAC',
+    darkBorder: '#166534',
+  },
+  sanitation: {
+    color: '#15803D',
+    darkColor: '#4ADE80',
+    bg: '#DCFCE7',
+    darkBg: '#0E2E1C',
+    border: '#86EFAC',
+    darkBorder: '#166534',
+  },
+  water_supply: {
+    color: '#1D4ED8',
+    darkColor: '#60A5FA',
+    bg: '#DBEAFE',
+    darkBg: '#122442',
+    border: '#93C5FD',
+    darkBorder: '#1E40AF',
+  },
+  water: {
+    color: '#1D4ED8',
+    darkColor: '#60A5FA',
+    bg: '#DBEAFE',
+    darkBg: '#122442',
+    border: '#93C5FD',
+    darkBorder: '#1E40AF',
+  },
+  drainage: {
+    color: '#0369A1',
+    darkColor: '#38BDF8',
+    bg: '#E0F2FE',
+    darkBg: '#0C263B',
+    border: '#7DD3FC',
+    darkBorder: '#075985',
+  },
+  road_repair: {
+    color: '#BE185D',
+    darkColor: '#F472B6',
+    bg: '#FCE7F3',
+    darkBg: '#361024',
+    border: '#F9A8D4',
+    darkBorder: '#9D174D',
+  },
+  road: {
+    color: '#B45309',
+    darkColor: '#FBBF24',
+    bg: '#FEF3C7',
+    darkBg: '#2E1E08',
+    border: '#FCD34D',
+    darkBorder: '#78350F',
+  },
+  park_maintenance: {
+    color: '#047857',
+    darkColor: '#34D399',
+    bg: '#D1FAE5',
+    darkBg: '#072C22',
+    border: '#6EE7B7',
+    darkBorder: '#065F46',
+  },
+  public_safety: {
+    color: '#B91C1C',
+    darkColor: '#F87171',
+    bg: '#FEE2E2',
+    darkBg: '#351013',
+    border: '#FCA5A5',
+    darkBorder: '#991B1B',
+  },
+  public_health: {
+    color: '#047857',
+    darkColor: '#34D399',
+    bg: '#D1FAE5',
+    darkBg: '#072C22',
+    border: '#6EE7B7',
+    darkBorder: '#065F46',
+  },
 };
 
 function formatDate(dateStr?: string) {
@@ -59,369 +159,553 @@ function formatDate(dateStr?: string) {
 
 export default function PublicPreviewModal({ issue, isDark, onClose }: PublicPreviewModalProps) {
   const insets = useSafeAreaInsets();
-  const catMeta = CATEGORY_COLORS[issue.category as IssueCategory] ?? CATEGORY_COLORS['Pothole'];
+  const normalizedCatKey = (issue.category || 'other')
+    .toString()
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const catMeta = CATEGORY_COLORS[normalizedCatKey] ?? CATEGORY_COLORS.pothole;
+  const categoryLabel = formatIssueCategoryLabel(issue.category);
+
   const hasBeforeImg = issue.before_images?.length > 0;
   const hasAfterImg = issue.after_images?.length > 0;
-  const isRejected = issue.status === 'Rejected';
 
-  const StatusIcon = isRejected ? XCircle : CheckCircle2;
-  const statusColor = isRejected ? '#EF4444' : '#10B981';
+  const statusMeta = getIssueStatusPresentation(issue.status);
+  const isRejected = statusMeta.key === 'rejected';
+  const isCompletedPositive = ['resolved', 'closed', 'verified'].includes(statusMeta.key);
+  const StatusIcon = isRejected ? XCircle : isCompletedPositive ? CheckCircle2 : Clock;
+  const statusColor = isDark ? statusMeta.textDark : statusMeta.textLight;
+  const statusBg = isDark ? statusMeta.bgDark : statusMeta.bgLight;
+  const statusBorder = isDark ? statusMeta.borderDark : statusMeta.borderLight;
 
-  // Advanced gradients
-  const bgGradient: [string, string, ...string[]] = isDark ? ['#020617', '#0F172A', '#020617'] : ['#F8FAFC', '#F1F5F9', '#F8FAFC'];
-  const headerGradient: [string, string, ...string[]] = isDark ? ['#0F766E', '#064E3B'] : ['#0F766E', '#047857'];
-
-  const statusGradients: { light: [string, string, ...string[]]; dark: [string, string, ...string[]]; border: string } = isRejected
-    ? {
-        light: ['#FEF2F2', '#FEE2E2'],
-        dark: ['#450A0A', '#290606'],
-        border: isDark ? '#7F1D1D' : '#FECACA',
-      }
-    : {
-        light: ['#ECFDF5', '#D1FAE5'],
-        dark: ['#064E3B', '#022C22'],
-        border: isDark ? '#065F46' : '#A7F3D0',
-      };
+  const modalSurfaceColor = isDark ? '#020617' : '#F8FAFC';
+  const bgGradient: [string, string, ...string[]] = isDark
+    ? ['#020617', '#0F172A', '#020617']
+    : ['#F8FAFC', '#F1F5F9', '#F8FAFC'];
+  const headerGradient: [string, string, ...string[]] = isDark
+    ? ['#0F766E', '#064E3B']
+    : ['#0F766E', '#047857'];
 
   return (
-    <Modal visible animationType="slide" transparent={false} onRequestClose={onClose}>
-      <LinearGradient colors={bgGradient} style={{ flex: 1 }}>
-        {/* Fake public portal header */}
-        <LinearGradient
-          colors={headerGradient}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={[styles.portalHeader, { paddingTop: Math.max(insets.top + 10, 50) }]}>
-          {/* Animated Glow Orbs */}
-          <View className="absolute inset-0 overflow-hidden opacity-30">
-            <View className="absolute -left-16 -top-16 h-48 w-48 rounded-full bg-teal-300 blur-3xl" />
-            <View className="absolute -right-16 bottom-0 h-48 w-48 rounded-full bg-emerald-400 blur-3xl" />
-            <View className="absolute left-1/2 top-0 h-32 w-32 -translate-x-16 rounded-full bg-cyan-400 opacity-50 blur-3xl" />
-          </View>
-
-          {/* Header Controls */}
-          <View style={styles.headerTopRow}>
-            <TouchableOpacity
-              onPress={onClose}
-              style={styles.headerLeft}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
-              <BlurView
-                intensity={40}
-                tint="light"
-                className="h-9 w-9 items-center justify-center overflow-hidden rounded-full border border-white/20 bg-white/10">
-                <ArrowLeft color="#FFFFFF" size={18} strokeWidth={3} />
-              </BlurView>
-              <Text style={styles.exitText}>Exit Preview</Text>
-            </TouchableOpacity>
-
-            <BlurView
-              intensity={30}
-              tint="light"
-              className="flex-row items-center gap-2 overflow-hidden rounded-full border border-white/10 bg-black/20 px-3.5 py-1.5">
-              <Globe color="#6EE7B7" size={14} strokeWidth={2.5} />
-              <Text className="text-[10px] font-black uppercase tracking-widest text-emerald-100">
-                Public Portal
-              </Text>
-            </BlurView>
-          </View>
-        </LinearGradient>
-
-        <ScrollView
-          className="flex-1"
-          showsVerticalScrollIndicator={false}
-          bounces={true}
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 48) }}>
-          {/* Main Content Container */}
-          <View className="px-5 pt-8">
-            {/* Meta Tags Row */}
-            <View className="mb-6 flex-row flex-wrap items-center gap-2.5">
-              <LinearGradient
-                colors={isDark ? statusGradients.dark : statusGradients.light}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                className="rounded-full border shadow-sm"
-                style={{ borderColor: statusGradients.border }}>
-                <View className="flex-row items-center gap-1.5 px-3.5 py-1.5">
-                  <StatusIcon color={statusColor} size={12} strokeWidth={3} />
-                  <Text
-                    className="text-[11px] font-black uppercase tracking-widest"
-                    style={{ color: statusColor, marginTop: 1 }}>
-                    {issue.status}
-                  </Text>
-                </View>
-              </LinearGradient>
-
+    <Modal
+      visible
+      animationType="slide"
+      transparent={false}
+      statusBarTranslucent
+      presentationStyle="fullScreen"
+      onRequestClose={onClose}>
+      <StatusBar style="light" />
+      <View style={{ flex: 1, backgroundColor: modalSurfaceColor }}>
+        <LinearGradient colors={bgGradient} style={{ flex: 1 }}>
+          {/* Public portal header */}
+          <LinearGradient
+            colors={headerGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={[styles.portalHeader, { paddingTop: Math.max(insets.top + 12, 24) }]}>
+            {/* Decorative Circle Accents */}
+            <View
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, { overflow: 'hidden', opacity: 0.22 }]}>
               <View
-                className="flex-row items-center gap-1.5 rounded-full border px-3.5 py-1.5 shadow-sm"
                 style={{
-                  backgroundColor: isDark ? catMeta.darkBg : catMeta.bg,
-                  borderColor: isDark ? catMeta.color + '40' : catMeta.color + '40',
-                }}>
-                <Tag color={catMeta.color} size={12} strokeWidth={2.5} />
-                <Text
-                  className="text-[11px] font-black uppercase tracking-widest"
-                  style={{ color: catMeta.color, marginTop: 1 }}>
-                  {issue.category}
-                </Text>
-              </View>
-
-              <View className="flex-row items-center gap-1.5 rounded-full border border-slate-300 bg-white/50 px-3.5 py-1.5 shadow-sm dark:border-slate-700 dark:bg-slate-800/50">
-                <Text className="text-[11px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400" style={{ marginTop: 1 }}>
-                  ID: {issue.original_issue_id}
-                </Text>
-              </View>
+                  position: 'absolute',
+                  left: -64,
+                  top: -64,
+                  width: 192,
+                  height: 192,
+                  borderRadius: 96,
+                  backgroundColor: '#5EEAD4',
+                }}
+              />
+              <View
+                style={{
+                  position: 'absolute',
+                  right: -64,
+                  bottom: -24,
+                  width: 192,
+                  height: 192,
+                  borderRadius: 96,
+                  backgroundColor: '#34D399',
+                }}
+              />
+              <View
+                style={{
+                  position: 'absolute',
+                  left: '45%',
+                  top: -20,
+                  width: 128,
+                  height: 128,
+                  borderRadius: 64,
+                  backgroundColor: '#22D3EE',
+                  opacity: 0.55,
+                }}
+              />
             </View>
 
-            {/* Title */}
-            <Text className="mb-5 text-[28px] font-black leading-[34px] tracking-tighter text-slate-900 dark:text-white">
-              {issue.title}
-            </Text>
+            {/* Header Controls */}
+            <View style={styles.headerTopRow}>
+              <TouchableOpacity
+                onPress={onClose}
+                activeOpacity={0.75}
+                style={styles.headerLeft}
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+                <View style={styles.backIconContainer}>
+                  <ArrowLeft color="#FFFFFF" size={18} strokeWidth={2.5} />
+                </View>
+                <Text style={styles.exitText}>Exit Preview</Text>
+              </TouchableOpacity>
 
-            {/* Location */}
-            <View className="mb-8 flex-row items-center gap-3">
-              <View className="items-center justify-center rounded-full bg-indigo-100/50 p-2.5 dark:bg-indigo-900/30">
-                <MapPin color={isDark ? '#818CF8' : '#6366F1'} size={16} strokeWidth={2.5} />
+              <View style={styles.portalBadge}>
+                <Globe color="#A7F3D0" size={14} strokeWidth={2.5} />
+                <Text style={styles.portalBadgeText}>Public Portal</Text>
               </View>
-              <Text className="flex-1 text-[15px] font-bold text-slate-600 dark:text-slate-300">
-                {issue.ward} · {issue.location}
+            </View>
+          </LinearGradient>
+
+          <ScrollView
+            style={{ flex: 1, backgroundColor: 'transparent' }}
+            showsVerticalScrollIndicator={false}
+            bounces={true}
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 24, 48) }}>
+            {/* Main Content Container */}
+            <View className="px-5 pt-7">
+              {/* Meta Tags Row */}
+              <View style={styles.metaRow}>
+                <View
+                  style={[
+                    styles.metaPill,
+                    {
+                      backgroundColor: statusBg,
+                      borderColor: statusBorder,
+                    },
+                  ]}>
+                  <StatusIcon color={statusColor} size={13} strokeWidth={2.5} />
+                  <Text style={[styles.metaPillText, { color: statusColor }]}>
+                    {statusMeta.label}
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.metaPill,
+                    {
+                      backgroundColor: isDark ? catMeta.darkBg : catMeta.bg,
+                      borderColor: isDark ? catMeta.darkBorder : catMeta.border,
+                    },
+                  ]}>
+                  <Tag
+                    color={isDark ? catMeta.darkColor : catMeta.color}
+                    size={12}
+                    strokeWidth={2.5}
+                  />
+                  <Text
+                    style={[
+                      styles.metaPillText,
+                      { color: isDark ? catMeta.darkColor : catMeta.color },
+                    ]}>
+                    {categoryLabel}
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.metaPill,
+                    {
+                      backgroundColor: isDark ? '#1E293B' : '#FFFFFF',
+                      borderColor: isDark ? '#334155' : '#CBD5E1',
+                    },
+                  ]}>
+                  <Text style={[styles.metaPillText, { color: isDark ? '#CBD5E1' : '#475569' }]}>
+                    ID: {issue.original_issue_id}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Title */}
+              <Text
+                style={{ backgroundColor: 'transparent' }}
+                className="mb-5 text-[26px] font-black leading-[33px] tracking-tight text-slate-900 dark:text-white">
+                {issue.title}
               </Text>
-            </View>
 
-            {/* Original Description */}
-            {issue.description && (
-              <View className="relative mb-10">
-                <View className="mb-3 flex-row items-center gap-2">
-                  <FileText color={isDark ? '#64748B' : '#94A3B8'} size={15} strokeWidth={2.5} />
-                  <Text className="text-[12px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                    Citizen Report
-                  </Text>
+              {/* Location */}
+              <View className="mb-8 flex-row items-center gap-3">
+                <View
+                  style={{
+                    backgroundColor: isDark ? '#1E1B4B' : '#E0E7FF',
+                    borderRadius: 9999,
+                    padding: 10,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <MapPin color={isDark ? '#818CF8' : '#6366F1'} size={16} strokeWidth={2.5} />
                 </View>
-
-                <View className="relative overflow-hidden rounded-[24px] border border-slate-200 bg-white/60 p-6 shadow-xl shadow-slate-200/40 dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
-                  {/* Subtle watermark quote icon */}
-                  <View className="absolute -right-4 -top-4 opacity-5 dark:opacity-10">
-                    <Quote size={80} color={isDark ? '#FFFFFF' : '#000000'} />
-                  </View>
-                  <Text className="relative z-10 text-[16px] font-medium italic leading-[28px] text-slate-700 dark:text-slate-300">
-                    "{issue.description}"
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {/* Timeline */}
-            <View className="mb-10">
-              <View className="mb-5 flex-row items-center gap-2">
-                <Clock color={isDark ? '#64748B' : '#94A3B8'} size={15} strokeWidth={2.5} />
-                <Text className="text-[12px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                  Issue Timeline
+                <Text
+                  style={{ backgroundColor: 'transparent' }}
+                  className="flex-1 text-[15px] font-bold leading-[22px] text-slate-700 dark:text-slate-300">
+                  {issue.ward} · {issue.location}
                 </Text>
               </View>
 
-              <View className="rounded-[28px] border border-slate-200 bg-white p-6 shadow-2xl shadow-slate-200/50 dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none">
-                {/* Created */}
-                <View className="mb-6 flex-row gap-5">
-                  <View className="items-center">
-                    <View className="h-8 w-8 items-center justify-center rounded-full bg-slate-100 shadow-sm dark:bg-slate-800">
-                      <View className="h-2.5 w-2.5 rounded-full bg-slate-400 dark:bg-slate-500" />
-                    </View>
-                    <View className="mt-2 h-10 w-0.5 rounded-full bg-slate-200 dark:bg-slate-700" />
-                  </View>
-                  <View className="flex-1 pt-1">
-                    <Text className="text-[14px] font-black text-slate-800 dark:text-slate-100">
-                      Reported by Citizen
-                    </Text>
-                    <Text className="mt-1 text-[13px] font-semibold text-slate-500 dark:text-slate-400">
-                      {formatDate(issue.created_at)}
+              {/* Original Description */}
+              {issue.description ? (
+                <View className="relative mb-9">
+                  <View className="mb-3 flex-row items-center gap-2">
+                    <FileText color={isDark ? '#94A3B8' : '#64748B'} size={15} strokeWidth={2.5} />
+                    <Text className="text-[12px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                      Citizen Report
                     </Text>
                   </View>
-                </View>
 
-                {/* Reviewed/Moderated */}
-                <View className="mb-6 flex-row gap-5">
-                  <View className="items-center">
-                    <View className="h-8 w-8 items-center justify-center rounded-full border border-blue-100 bg-blue-50 shadow-sm shadow-blue-500/20 dark:border-blue-800/50 dark:bg-blue-900/30">
-                      <View className="h-2.5 w-2.5 rounded-full bg-blue-500" />
-                    </View>
-                    <View className="mt-2 h-10 w-0.5 rounded-full bg-slate-200 dark:bg-slate-700" />
-                  </View>
-                  <View className="flex-1 pt-1">
-                    <Text className="text-[14px] font-black text-slate-800 dark:text-slate-100">
-                      Reviewed by {issue.moderated_by || 'Unit Officer'}
-                    </Text>
-                    <Text className="mt-1 text-[13px] font-semibold text-slate-500 dark:text-slate-400">
-                      {formatDate(issue.reviewed_at || issue.moderated_at)}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Resolved / Rejected */}
-                <View className="flex-row gap-5">
-                  <View className="items-center">
+                  <View
+                    style={{
+                      position: 'relative',
+                      overflow: 'hidden',
+                      borderRadius: 24,
+                      borderWidth: 1,
+                      borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                      backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
+                      padding: 22,
+                    }}>
+                    {/* Subtle watermark quote icon */}
                     <View
-                      className="h-8 w-8 items-center justify-center rounded-full shadow-lg"
+                      pointerEvents="none"
                       style={{
-                        backgroundColor: isRejected
-                          ? isDark
-                            ? '#450A0A'
-                            : '#FEE2E2'
-                          : isDark
-                            ? '#064E3B'
-                            : '#D1FAE5',
-                        shadowColor: statusColor,
+                        position: 'absolute',
+                        right: -12,
+                        top: -12,
+                        opacity: isDark ? 0.08 : 0.05,
                       }}>
-                      <StatusIcon color={statusColor} size={14} strokeWidth={3} />
+                      <Quote size={80} color={isDark ? '#FFFFFF' : '#000000'} />
                     </View>
-                  </View>
-                  <View className="flex-1 pt-1">
                     <Text
-                      className="text-[14px] font-black"
-                      style={{
-                        color: isRejected
-                          ? isDark
-                            ? '#FCA5A5'
-                            : '#B91C1C'
-                          : isDark
-                            ? '#34D399'
-                            : '#047857',
-                      }}>
-                      {isRejected ? 'Rejected' : 'Resolved'} by{' '}
-                      {issue.resolved_by || 'Field Officer'}
-                    </Text>
-                    <Text className="mt-1 text-[13px] font-semibold text-slate-500 dark:text-slate-400">
-                      {formatDate(issue.resolved_date)}
+                      style={{ backgroundColor: 'transparent' }}
+                      className="relative z-10 text-[16px] font-medium italic leading-[27px] text-slate-700 dark:text-slate-200">
+                      "{issue.description}"
                     </Text>
                   </View>
                 </View>
-              </View>
-            </View>
+              ) : null}
 
-            {/* Evidence Gallery */}
-            {(hasBeforeImg || hasAfterImg) && (
-              <View className="mb-10">
+              {/* Timeline */}
+              <View className="mb-9">
                 <View className="mb-4 flex-row items-center gap-2">
-                  <ImageIcon color={isDark ? '#64748B' : '#94A3B8'} size={15} strokeWidth={2.5} />
+                  <Clock color={isDark ? '#94A3B8' : '#64748B'} size={15} strokeWidth={2.5} />
                   <Text className="text-[12px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                    Evidence Gallery
+                    Issue Timeline
                   </Text>
                 </View>
 
-                <View className="flex-row gap-4">
-                  {hasBeforeImg && (
-                    <View
-                      className="flex-1 overflow-hidden rounded-[24px] border border-slate-200 bg-slate-100 shadow-xl shadow-slate-200/50 dark:border-slate-800 dark:bg-slate-900 dark:shadow-none"
-                      style={{ height: 180 }}>
-                      <Image
-                        source={{ uri: issue.before_images[0] }}
-                        style={{ width: '100%', height: '100%' }}
-                        resizeMode="cover"
+                <View
+                  style={{
+                    borderRadius: 24,
+                    borderWidth: 1,
+                    borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                    backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
+                    padding: 22,
+                  }}>
+                  {/* Created */}
+                  <View style={styles.timelineRow}>
+                    <View style={styles.timelineRail}>
+                      <View
+                        style={[
+                          styles.timelineNode,
+                          { backgroundColor: isDark ? '#1E293B' : '#F1F5F9' },
+                        ]}>
+                        <View
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: 5,
+                            backgroundColor: isDark ? '#64748B' : '#94A3B8',
+                          }}
+                        />
+                      </View>
+                      <View
+                        style={[
+                          styles.timelineConnector,
+                          { backgroundColor: isDark ? '#334155' : '#E2E8F0' },
+                        ]}
                       />
-                      <LinearGradient
-                        colors={['transparent', 'rgba(0,0,0,0.8)']}
-                        style={StyleSheet.absoluteFill}
-                        locations={[0.4, 1]}
+                    </View>
+                    <View style={styles.timelineBody}>
+                      <Text className="text-[14px] font-black text-slate-800 dark:text-slate-100">
+                        Reported by Citizen
+                      </Text>
+                      <Text className="mt-1 text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                        {formatDate(issue.created_at)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Reviewed/Moderated */}
+                  <View style={styles.timelineRow}>
+                    <View style={styles.timelineRail}>
+                      <View
+                        style={[
+                          styles.timelineNode,
+                          {
+                            backgroundColor: isDark ? '#172554' : '#EFF6FF',
+                            borderWidth: 1,
+                            borderColor: isDark ? '#1E40AF' : '#DBEAFE',
+                          },
+                        ]}>
+                        <View
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: 5,
+                            backgroundColor: '#3B82F6',
+                          }}
+                        />
+                      </View>
+                      <View
+                        style={[
+                          styles.timelineConnector,
+                          { backgroundColor: isDark ? '#334155' : '#E2E8F0' },
+                        ]}
                       />
-                      <View className="absolute bottom-3 left-3 overflow-hidden rounded-full border border-white/20">
-                        <BlurView intensity={30} tint="dark" className="px-3.5 py-1.5">
+                    </View>
+                    <View style={styles.timelineBody}>
+                      <Text className="text-[14px] font-black text-slate-800 dark:text-slate-100">
+                        Reviewed by {issue.moderated_by || 'Unit Officer'}
+                      </Text>
+                      <Text className="mt-1 text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                        {formatDate(issue.reviewed_at || issue.moderated_at)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Final / Current Resolution Step */}
+                  <View style={[styles.timelineRow, { minHeight: 0 }]}>
+                    <View style={styles.timelineRail}>
+                      <View
+                        style={[
+                          styles.timelineNode,
+                          {
+                            backgroundColor: statusBg,
+                            borderWidth: 1,
+                            borderColor: statusBorder,
+                          },
+                        ]}>
+                        <StatusIcon color={statusColor} size={14} strokeWidth={2.5} />
+                      </View>
+                    </View>
+                    <View style={[styles.timelineBody, { paddingBottom: 0 }]}>
+                      <Text
+                        style={{ color: statusColor, backgroundColor: 'transparent' }}
+                        className="text-[14px] font-black">
+                        {statusMeta.label}
+                        {isRejected || isCompletedPositive
+                          ? ` by ${issue.resolved_by || 'Field Officer'}`
+                          : ''}
+                      </Text>
+                      <Text className="mt-1 text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                        {formatDate(issue.resolved_date)}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              </View>
+
+              {/* Evidence Gallery */}
+              {(hasBeforeImg || hasAfterImg) && (
+                <View className="mb-9">
+                  <View className="mb-4 flex-row items-center gap-2">
+                    <ImageIcon color={isDark ? '#94A3B8' : '#64748B'} size={15} strokeWidth={2.5} />
+                    <Text className="text-[12px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                      Evidence Gallery
+                    </Text>
+                  </View>
+
+                  <View className="flex-row gap-4">
+                    {hasBeforeImg && (
+                      <View
+                        style={{
+                          flex: 1,
+                          height: 180,
+                          overflow: 'hidden',
+                          borderRadius: 22,
+                          borderWidth: 1,
+                          borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                          backgroundColor: isDark ? '#0F172A' : '#F1F5F9',
+                        }}>
+                        <Image
+                          source={{ uri: issue.before_images[0] }}
+                          style={{ width: '100%', height: '100%' }}
+                          resizeMode="cover"
+                        />
+                        <LinearGradient
+                          colors={['transparent', 'rgba(0,0,0,0.8)']}
+                          style={StyleSheet.absoluteFill}
+                          locations={[0.4, 1]}
+                        />
+                        <View
+                          style={{
+                            position: 'absolute',
+                            bottom: 12,
+                            left: 12,
+                            borderRadius: 9999,
+                            borderWidth: 1,
+                            borderColor: 'rgba(255,255,255,0.28)',
+                            backgroundColor: 'rgba(15,23,42,0.72)',
+                            paddingHorizontal: 12,
+                            paddingVertical: 5,
+                          }}>
                           <Text className="text-[10px] font-black tracking-widest text-white">
                             BEFORE
                           </Text>
-                        </BlurView>
+                        </View>
                       </View>
-                    </View>
-                  )}
-                  {hasAfterImg && (
-                    <View
-                      className="flex-1 overflow-hidden rounded-[24px] border border-slate-200 bg-slate-100 shadow-xl shadow-emerald-900/10 dark:border-slate-800 dark:bg-slate-900 dark:shadow-none"
-                      style={{ height: 180 }}>
-                      <Image
-                        source={{ uri: issue.after_images[0] }}
-                        style={{ width: '100%', height: '100%' }}
-                        resizeMode="cover"
-                      />
-                      <LinearGradient
-                        colors={['transparent', 'rgba(4,120,87,0.8)']}
-                        style={StyleSheet.absoluteFill}
-                        locations={[0.4, 1]}
-                      />
-                      <View className="absolute bottom-3 right-3 overflow-hidden rounded-full border border-emerald-300/30">
-                        <BlurView
-                          intensity={30}
-                          tint="light"
-                          className="bg-emerald-900/20 px-3.5 py-1.5">
+                    )}
+                    {hasAfterImg && (
+                      <View
+                        style={{
+                          flex: 1,
+                          height: 180,
+                          overflow: 'hidden',
+                          borderRadius: 22,
+                          borderWidth: 1,
+                          borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                          backgroundColor: isDark ? '#0F172A' : '#F1F5F9',
+                        }}>
+                        <Image
+                          source={{ uri: issue.after_images[0] }}
+                          style={{ width: '100%', height: '100%' }}
+                          resizeMode="cover"
+                        />
+                        <LinearGradient
+                          colors={['transparent', 'rgba(4,120,87,0.8)']}
+                          style={StyleSheet.absoluteFill}
+                          locations={[0.4, 1]}
+                        />
+                        <View
+                          style={{
+                            position: 'absolute',
+                            bottom: 12,
+                            right: 12,
+                            borderRadius: 9999,
+                            borderWidth: 1,
+                            borderColor: 'rgba(167,243,208,0.4)',
+                            backgroundColor: 'rgba(6,78,59,0.78)',
+                            paddingHorizontal: 12,
+                            paddingVertical: 5,
+                          }}>
                           <Text className="text-[10px] font-black tracking-widest text-white">
                             AFTER
                           </Text>
-                        </BlurView>
+                        </View>
                       </View>
-                    </View>
-                  )}
-                </View>
-              </View>
-            )}
-
-            {/* Official Summary (Public Note) */}
-            <View className="mb-10 overflow-hidden rounded-[28px] shadow-2xl shadow-slate-200/60 dark:shadow-black/50">
-              <LinearGradient
-                colors={isDark ? ['#1E293B', '#0F172A'] : ['#FFFFFF', '#F8FAFC']}
-                style={StyleSheet.absoluteFill}
-              />
-              <View className="absolute inset-0 rounded-[28px] border border-slate-200/80 dark:border-slate-700/50" />
-
-              <View
-                className="flex-row items-center gap-2.5 border-b px-6 py-5"
-                style={{
-                  borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)',
-                  backgroundColor: isDark ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.5)',
-                }}>
-                <View className="rounded-full bg-emerald-100/50 p-1.5 dark:bg-emerald-900/30">
-                  <Info color={isDark ? '#34D399' : '#059669'} size={16} strokeWidth={2.5} />
-                </View>
-                <Text className="text-[14px] font-black uppercase tracking-widest text-slate-800 dark:text-slate-200">
-                  Public Summary
-                </Text>
-              </View>
-
-              <View className="p-6">
-                {isRejected && issue.rejection_reason && (
-                  <View className="mb-5 rounded-[20px] border border-red-200 bg-red-50 p-5 shadow-sm dark:border-red-900/50 dark:bg-red-950/30">
-                    <Text className="mb-1.5 text-[11px] font-black uppercase tracking-widest text-red-600 dark:text-red-400">
-                      Rejection Reason
-                    </Text>
-                    <Text className="text-[15px] font-bold leading-6 text-red-900 dark:text-red-200">
-                      {issue.rejection_reason}
-                    </Text>
+                    )}
                   </View>
-                )}
-                <Text className="text-[16px] font-medium leading-[28px] text-slate-700 dark:text-slate-300">
-                  {issue.summary}
+                </View>
+              )}
+
+              {/* Official Summary (Public Note) */}
+              <View
+                style={{
+                  marginBottom: 32,
+                  overflow: 'hidden',
+                  borderRadius: 24,
+                  borderWidth: 1,
+                  borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                  backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
+                }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    borderBottomWidth: 1,
+                    paddingHorizontal: 22,
+                    paddingVertical: 16,
+                    borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                    backgroundColor: isDark ? '#131D31' : '#F8FAFC',
+                  }}>
+                  <View
+                    style={{
+                      borderRadius: 9999,
+                      padding: 6,
+                      backgroundColor: isDark ? '#072C22' : '#D1FAE5',
+                    }}>
+                    <Info color={isDark ? '#34D399' : '#059669'} size={16} strokeWidth={2.5} />
+                  </View>
+                  <Text className="text-[14px] font-black uppercase tracking-widest text-slate-800 dark:text-slate-100">
+                    Public Summary
+                  </Text>
+                </View>
+
+                <View style={{ padding: 22 }}>
+                  {isRejected && issue.rejection_reason ? (
+                    <View
+                      style={{
+                        marginBottom: 18,
+                        borderRadius: 18,
+                        borderWidth: 1,
+                        borderColor: isDark ? '#7F1D1D' : '#FECACA',
+                        backgroundColor: isDark ? '#2B1014' : '#FEF2F2',
+                        padding: 18,
+                      }}>
+                      <Text className="mb-1.5 text-[11px] font-black uppercase tracking-widest text-red-600 dark:text-red-400">
+                        Rejection Reason
+                      </Text>
+                      <Text className="text-[15px] font-bold leading-6 text-red-900 dark:text-red-200">
+                        {issue.rejection_reason}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <Text
+                    style={{ backgroundColor: 'transparent' }}
+                    className="text-[16px] font-medium leading-[27px] text-slate-700 dark:text-slate-200">
+                    {issue.summary || 'No public summary note has been added yet.'}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Privacy notice */}
+              <View
+                style={{
+                  marginBottom: 32,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 14,
+                  borderRadius: 20,
+                  borderWidth: 1,
+                  borderColor: isDark ? '#1E293B' : '#DBEAFE',
+                  backgroundColor: isDark ? '#0F172A' : '#EFF6FF',
+                  paddingHorizontal: 18,
+                  paddingVertical: 15,
+                }}>
+                <View
+                  style={{
+                    borderRadius: 9999,
+                    padding: 8,
+                    backgroundColor: isDark ? '#1E293B' : '#DBEAFE',
+                  }}>
+                  <ShieldCheck color={isDark ? '#93C5FD' : '#2563EB'} size={16} strokeWidth={2.5} />
+                </View>
+                <Text
+                  style={{ backgroundColor: 'transparent' }}
+                  className="flex-1 text-[12px] font-semibold leading-[18px] text-slate-600 dark:text-slate-300">
+                  Personal information has been removed from this public record to protect citizen
+                  privacy.
+                </Text>
+              </View>
+
+              {/* Footer */}
+              <View className="mb-4 items-center">
+                <Text className="text-[12px] font-bold text-slate-600 dark:text-slate-400">
+                  Moderated by {issue.moderated_by || 'Unit Officer'}
+                </Text>
+                <Text className="mt-1.5 text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-500">
+                  CityCare Transparency Portal
                 </Text>
               </View>
             </View>
-
-            {/* Privacy notice */}
-            <View className="mb-10 flex-row items-center gap-3.5 rounded-[20px] border border-blue-100 bg-blue-50/50 px-5 py-4 dark:border-slate-800 dark:bg-slate-900/50">
-              <View className="rounded-full bg-blue-100 p-2 dark:bg-slate-800">
-                <ShieldCheck color={isDark ? '#94A3B8' : '#3B82F6'} size={16} strokeWidth={2.5} />
-              </View>
-              <Text className="flex-1 text-[12px] font-semibold leading-[18px] text-slate-600 dark:text-slate-400">
-                Personal information has been removed from this public record to protect citizen
-                privacy.
-              </Text>
-            </View>
-
-            {/* Footer */}
-            <View className="mb-4 items-center opacity-50">
-              <Text className="text-[12px] font-bold text-slate-500 dark:text-slate-500">
-                Moderated by {issue.moderated_by || 'Unit Officer'}
-              </Text>
-              <Text className="mt-1.5 text-[10px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-600">
-                CityCare Transparency Portal
-              </Text>
-            </View>
-          </View>
-        </ScrollView>
-      </LinearGradient>
+          </ScrollView>
+        </LinearGradient>
+      </View>
     </Modal>
   );
 }
@@ -433,23 +717,106 @@ const styles = StyleSheet.create({
     position: 'relative',
     overflow: 'hidden',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.1)',
+    borderBottomColor: 'rgba(255,255,255,0.12)',
   },
   headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
     zIndex: 10,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    flexShrink: 1,
+  },
+  backIconContainer: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.16)',
   },
   exitText: {
     fontSize: 15,
     fontWeight: '800',
     color: '#FFFFFF',
     letterSpacing: 0.3,
+    backgroundColor: 'transparent',
+  },
+  portalBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 9999,
+    borderWidth: 1,
+    borderColor: 'rgba(167,243,208,0.28)',
+    backgroundColor: 'rgba(2,44,34,0.38)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  portalBadgeText: {
+    fontSize: 10,
+    fontWeight: '900',
+    textTransform: 'uppercase',
+    letterSpacing: 1.2,
+    color: '#D1FAE5',
+    backgroundColor: 'transparent',
+  },
+  metaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 20,
+  },
+  metaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 30,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 9999,
+    borderWidth: 1,
+  },
+  metaPillText: {
+    fontSize: 11,
+    fontWeight: '900',
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    backgroundColor: 'transparent',
+  },
+  timelineRow: {
+    flexDirection: 'row',
+    gap: 16,
+    minHeight: 64,
+  },
+  timelineRail: {
+    alignItems: 'center',
+  },
+  timelineNode: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timelineConnector: {
+    flex: 1,
+    width: 2,
+    minHeight: 24,
+    marginVertical: 6,
+    borderRadius: 1,
+  },
+  timelineBody: {
+    flex: 1,
+    paddingTop: 4,
+    paddingBottom: 20,
   },
 });

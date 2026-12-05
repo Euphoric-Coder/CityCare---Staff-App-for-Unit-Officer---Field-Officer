@@ -709,7 +709,11 @@ export default defineSchema({
     .index('by_officer', ['fieldOfficerId'])
     .index('by_officer_status', ['fieldOfficerId', 'status'])
     .index('by_issue_status', ['issueId', 'status'])
-    .index('by_officer_user', ['fieldOfficerUserId']),
+    .index('by_officer_user', ['fieldOfficerUserId'])
+    .index('by_check_in_time', ['checkInTime'])
+    .index('by_officer_check_in_time', ['fieldOfficerId', 'checkInTime'])
+    .index('by_issue_check_in_time', ['issueId', 'checkInTime'])
+    .index('by_status_check_out_time', ['status', 'checkOutTime']),
 
   issueEvidence: defineTable({
     issueId: v.id('issues'),

@@ -45,6 +45,7 @@ import type * as passwordResetNode from "../passwordResetNode.js";
 import type * as passwordResetPublic from "../passwordResetPublic.js";
 import type * as publicIssues from "../publicIssues.js";
 import type * as signUp from "../signUp.js";
+import type * as siteVisitAnalytics from "../siteVisitAnalytics.js";
 import type * as slaMonitoring from "../slaMonitoring.js";
 import type * as unitOfficers from "../unitOfficers.js";
 import type * as users from "../users.js";
@@ -93,6 +94,7 @@ declare const fullApi: ApiFromModules<{
   passwordResetPublic: typeof passwordResetPublic;
   publicIssues: typeof publicIssues;
   signUp: typeof signUp;
+  siteVisitAnalytics: typeof siteVisitAnalytics;
   slaMonitoring: typeof slaMonitoring;
   unitOfficers: typeof unitOfficers;
   users: typeof users;

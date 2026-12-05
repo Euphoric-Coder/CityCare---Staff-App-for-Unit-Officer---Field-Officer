@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet, useColorScheme, ActivityIndicator } from 'react-native';
+import {
+  View,
+  Text,
+  ScrollView,
+  TouchableOpacity,
+  StyleSheet,
+  useColorScheme,
+  ActivityIndicator,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -22,6 +30,7 @@ import { useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import { User } from 'lib/auth';
+import { FieldOperationsAnalyticsSection } from 'components/UnitOfficer/FieldOperationsAnalyticsSection';
 
 interface AnalyticsTabProps {
   ward?: string;
@@ -54,9 +63,7 @@ function safePercentage(value: unknown, total: unknown): number {
 
   const percentage = Math.round((safeValue / safeTotal) * 100);
 
-  return Number.isFinite(percentage)
-    ? Math.max(0, Math.min(100, percentage))
-    : 0;
+  return Number.isFinite(percentage) ? Math.max(0, Math.min(100, percentage)) : 0;
 }
 
 function SectionHeader({
@@ -99,7 +106,7 @@ function KpiCard({
 }) {
   return (
     <View
-      className="flex-1 rounded-2xl border border-slate-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-880"
+      className="dark:bg-slate-880 flex-1 rounded-2xl border border-slate-100 bg-white p-4 dark:border-slate-700"
       style={styles.kpiCard}>
       <View className="mb-3 flex-row items-center justify-between">
         <View style={[styles.kpiIcon, { backgroundColor: `${color}18` }]}>{icon}</View>
@@ -191,7 +198,9 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
 
   if (!analytics) {
     return (
-      <SafeAreaView className="flex-1 justify-center items-center bg-slate-50 dark:bg-slate-900" edges={['top']}>
+      <SafeAreaView
+        className="flex-1 items-center justify-center bg-slate-50 dark:bg-slate-900"
+        edges={['top']}>
         <ActivityIndicator size="large" color="#0EA5E9" />
       </SafeAreaView>
     );
@@ -207,10 +216,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
     ? analytics.charts.categoryDistribution
     : [];
 
-  const maxCount = Math.max(
-    ...categoryDistribution.map((item: any) => safeNumber(item?.count)),
-    1
-  );
+  const maxCount = Math.max(...categoryDistribution.map((item: any) => safeNumber(item?.count)), 1);
 
   const rawStatusBreakdown = analytics?.charts?.statusBreakdown ?? {};
 
@@ -243,18 +249,14 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
       key: 'submitted_for_review',
       label: 'Pending UO Review',
       value: safeNumber(
-        rawStatusBreakdown.submitted_for_review ??
-        rawStatusBreakdown.pending_uo_verification
+        rawStatusBreakdown.submitted_for_review ?? rawStatusBreakdown.pending_uo_verification
       ),
       color: '#06B6D4',
     },
     {
       key: 'rework_required',
       label: 'Rework Required',
-      value: safeNumber(
-        rawStatusBreakdown.rework_required ??
-        rawStatusBreakdown.rework_requested
-      ),
+      value: safeNumber(rawStatusBreakdown.rework_required ?? rawStatusBreakdown.rework_requested),
       color: '#F97316',
     },
     {
@@ -266,9 +268,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
     {
       key: 'resolved',
       label: 'Resolved & Closed',
-      value: safeNumber(
-        (rawStatusBreakdown.resolved || 0) + (rawStatusBreakdown.closed || 0)
-      ),
+      value: safeNumber((rawStatusBreakdown.resolved || 0) + (rawStatusBreakdown.closed || 0)),
       color: '#10B981',
     },
     {
@@ -344,7 +344,11 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
           </View>
           <View className="items-end gap-2">
             <View style={styles.slaRingWrap}>
-              <DonutRing percent={safeNumber(analytics?.summary?.slaComplianceRate)} color="#34D399" size={72} />
+              <DonutRing
+                percent={safeNumber(analytics?.summary?.slaComplianceRate)}
+                color="#34D399"
+                size={72}
+              />
               <Text className="mt-1 text-center text-[9px] font-bold text-white/70">SLA</Text>
             </View>
           </View>
@@ -354,8 +358,16 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
           {[
             { label: 'Total', value: totalIssues, color: '#7DD3FC' },
             { label: 'Closed', value: closedIssues, color: '#6EE7B7' },
-            { label: 'Escalated', value: safeNumber(analytics?.summary?.escalatedIssues), color: '#FCA5A5' },
-            { label: 'Rework', value: safeNumber(analytics?.summary?.reworkIssues), color: '#FDE68A' },
+            {
+              label: 'Escalated',
+              value: safeNumber(analytics?.summary?.escalatedIssues),
+              color: '#FCA5A5',
+            },
+            {
+              label: 'Rework',
+              value: safeNumber(analytics?.summary?.reworkIssues),
+              color: '#FDE68A',
+            },
           ].map((s, i) => (
             <View key={i} style={styles.headerStat}>
               <Text style={[styles.headerStatValue, { color: s.color }]}>{s.value}</Text>
@@ -386,18 +398,17 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
         className="flex-1 bg-slate-50 dark:bg-slate-900"
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}>
-        
         {/* Range Selector */}
-        <View className="mb-4 flex-row justify-end gap-1.5 px-1 mt-2">
+        <View className="mb-4 mt-2 flex-row justify-end gap-1.5 px-1">
           {(['7d', '30d', '90d', 'all'] as const).map((r) => (
             <TouchableOpacity
               key={r}
               onPress={() => setSelectedRange(r)}
               activeOpacity={0.8}
-              className={`rounded-lg px-3 py-1.5 border ${
+              className={`rounded-lg border px-3 py-1.5 ${
                 selectedRange === r
-                  ? 'bg-blue-600 border-blue-600 dark:bg-blue-500'
-                  : 'bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700'
+                  ? 'border-blue-600 bg-blue-600 dark:bg-blue-500'
+                  : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800'
               }`}>
               <Text
                 className={`text-[11px] font-bold uppercase tracking-wider ${
@@ -445,6 +456,13 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
               />
             </View>
 
+            {/* Field Operations Analytics (V2.2) */}
+            <FieldOperationsAnalyticsSection
+              userId={user.id as Id<'users'>}
+              period={selectedRange}
+              mode="overview"
+            />
+
             <View
               className="mb-4 rounded-2xl border border-slate-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800"
               style={styles.section}>
@@ -455,11 +473,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
               />
               {statusTotalSum <= 0 && totalIssues <= 0 ? (
                 <View className="items-center justify-center rounded-xl bg-slate-50 px-4 py-6 dark:bg-slate-700/40">
-                  <Activity
-                    color={isDark ? '#64748B' : '#94A3B8'}
-                    size={22}
-                    strokeWidth={2}
-                  />
+                  <Activity color={isDark ? '#64748B' : '#94A3B8'} size={22} strokeWidth={2} />
 
                   <Text className="mt-2 text-center text-[13px] font-bold text-slate-600 dark:text-slate-300">
                     No Status Data for This Range
@@ -498,8 +512,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                                 color: item.color,
                                 backgroundColor: `${item.color}18`,
                               },
-                            ]}
-                          >
+                            ]}>
                             {pct}%
                           </Text>
                         </View>
@@ -561,7 +574,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                   );
                 })
               ) : (
-                <Text className="text-[13px] font-semibold italic text-slate-500 dark:text-slate-400 text-center py-4 w-full">
+                <Text className="w-full py-4 text-center text-[13px] font-semibold italic text-slate-500 dark:text-slate-400">
                   No categories recorded for this range
                 </Text>
               )}
@@ -577,8 +590,18 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
               />
               <View className="flex-row gap-3">
                 {[
-                  { label: 'Rework Rate', value: safeNumber(analytics?.charts?.qualityMetrics?.reworkRate), color: '#EF4444', bg: '#FEE2E2' },
-                  { label: 'Citizen Satisfaction', value: safeNumber(analytics?.charts?.qualityMetrics?.citizenSatisfaction), color: '#10B981', bg: '#D1FAE5' },
+                  {
+                    label: 'Rework Rate',
+                    value: safeNumber(analytics?.charts?.qualityMetrics?.reworkRate),
+                    color: '#EF4444',
+                    bg: '#FEE2E2',
+                  },
+                  {
+                    label: 'Citizen Satisfaction',
+                    value: safeNumber(analytics?.charts?.qualityMetrics?.citizenSatisfaction),
+                    color: '#10B981',
+                    bg: '#D1FAE5',
+                  },
                   {
                     label: 'First-time Fix',
                     value: safeNumber(analytics?.charts?.qualityMetrics?.firstTimeFixRate),
@@ -672,7 +695,9 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                 title="Top Performers"
                 isDark={isDark}
               />
-              {analytics.officers && analytics.officers.topPerformers && analytics.officers.topPerformers.length > 0 ? (
+              {analytics.officers &&
+              analytics.officers.topPerformers &&
+              analytics.officers.topPerformers.length > 0 ? (
                 analytics.officers.topPerformers.map((officer: any, i: number) => (
                   <View
                     key={i}
@@ -713,7 +738,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                   </View>
                 ))
               ) : (
-                <Text className="text-[13px] font-semibold italic text-slate-500 dark:text-slate-400 text-center py-4">
+                <Text className="py-4 text-center text-[13px] font-semibold italic text-slate-500 dark:text-slate-400">
                   No completed issues recorded yet
                 </Text>
               )}
@@ -727,7 +752,9 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                 title="Officer Workload"
                 isDark={isDark}
               />
-              {analytics.officers && analytics.officers.workload && analytics.officers.workload.length > 0 ? (
+              {analytics.officers &&
+              analytics.officers.workload &&
+              analytics.officers.workload.length > 0 ? (
                 analytics.officers.workload.map((officer: any, i: number) => (
                   <View key={i} className="mb-3">
                     <View className="mb-1.5 flex-row items-center justify-between">
@@ -778,7 +805,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                   </View>
                 ))
               ) : (
-                <Text className="text-[13px] font-semibold italic text-slate-500 dark:text-slate-400 text-center py-4">
+                <Text className="py-4 text-center text-[13px] font-semibold italic text-slate-500 dark:text-slate-400">
                   No assigned field officers found
                 </Text>
               )}
@@ -793,7 +820,9 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                 isDark={isDark}
               />
               <View className="flex-row flex-wrap gap-3">
-                {analytics.officers && analytics.officers.leaderboard && analytics.officers.leaderboard.length > 0 ? (
+                {analytics.officers &&
+                analytics.officers.leaderboard &&
+                analytics.officers.leaderboard.length > 0 ? (
                   analytics.officers.leaderboard.map((officer: any, i: number) => (
                     <View
                       key={i}
@@ -806,7 +835,7 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                             borderColor:
                               officer.efficiencyScore >= 90
                                 ? '#10B981'
-                                  : officer.efficiencyScore >= 75
+                                : officer.efficiencyScore >= 75
                                   ? '#F59E0B'
                                   : '#EF4444',
                           },
@@ -832,17 +861,25 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                       </Text>
                       <View className="mt-0.5 flex-row items-center gap-0.5">
                         <Star color="#F59E0B" size={9} fill="#F59E0B" strokeWidth={0} />
-                        <Text className="text-[9px] font-bold text-amber-500">{officer.rating.toFixed(1)}</Text>
+                        <Text className="text-[9px] font-bold text-amber-500">
+                          {officer.rating.toFixed(1)}
+                        </Text>
                       </View>
                     </View>
                   ))
                 ) : (
-                  <Text className="text-[13px] font-semibold italic text-slate-500 dark:text-slate-400 text-center py-4 w-full">
+                  <Text className="w-full py-4 text-center text-[13px] font-semibold italic text-slate-500 dark:text-slate-400">
                     No assigned field officers found
                   </Text>
                 )}
               </View>
             </View>
+
+            <FieldOperationsAnalyticsSection
+              userId={user.id as Id<'users'>}
+              period={selectedRange}
+              mode="officers"
+            />
           </>
         )}
       </ScrollView>

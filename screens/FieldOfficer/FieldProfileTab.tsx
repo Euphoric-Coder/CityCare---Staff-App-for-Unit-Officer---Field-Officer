@@ -46,6 +46,7 @@ import { useMutation, useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import * as ImagePicker from 'expo-image-picker';
+import { FieldOperationsAnalyticsCard } from 'components/FieldOfficer/FieldOperationsAnalyticsCard';
 
 import { User as AuthUser } from 'lib/auth';
 
@@ -168,14 +169,14 @@ const PERFORMANCE_BADGES = [
 ];
 
 const DEPARTMENT_LABELS: Record<string, string> = {
-  road: "Road & Infrastructure",
-  electricity: "Electricity & Lighting",
-  water: "Water Supply",
-  sanitation: "Sanitation & Waste",
-  drainage: "Drainage & Sewer",
-  solid_waste: "Solid Waste Management",
-  public_health: "Public Health",
-  other: "Other",
+  road: 'Road & Infrastructure',
+  electricity: 'Electricity & Lighting',
+  water: 'Water Supply',
+  sanitation: 'Sanitation & Waste',
+  drainage: 'Drainage & Sewer',
+  solid_waste: 'Solid Waste Management',
+  public_health: 'Public Health',
+  other: 'Other',
 };
 
 function isValidConvexId(id?: string): boolean {
@@ -190,7 +191,7 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const insets = useSafeAreaInsets();
-  
+
   const rawUserId = profile?.userId || user?.id;
   const validUserId = isValidConvexId(rawUserId) ? (rawUserId as Id<'users'>) : null;
 
@@ -201,18 +202,25 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
 
   const performance = useQuery(
     api.officerPerformance.getFieldOfficerPerformanceByUserId,
-    validUserId && fieldOfficer?.accountApproved === true ? { userId: validUserId, range: '30d' } : 'skip'
+    validUserId && fieldOfficer?.accountApproved === true
+      ? { userId: validUserId, range: '30d' }
+      : 'skip'
   );
 
   const generateUploadUrl = useMutation(api.issuesMedia.generateUploadUrl);
   const updateProfilePicture = useMutation(api.fieldOfficers.updateFieldOfficerProfilePicture);
 
   const isQuerying = Boolean(validUserId);
-  const isLoading = isQuerying && (fieldOfficer === undefined || (fieldOfficer?.accountApproved === true && performance === undefined));
+  const isLoading =
+    isQuerying &&
+    (fieldOfficer === undefined ||
+      (fieldOfficer?.accountApproved === true && performance === undefined));
 
   if (isLoading) {
     return (
-      <SafeAreaView style={{ flex: 1 }} className="flex-1 justify-center items-center bg-slate-50 dark:bg-slate-950">
+      <SafeAreaView
+        style={{ flex: 1 }}
+        className="flex-1 items-center justify-center bg-slate-50 dark:bg-slate-950">
         <ActivityIndicator size="large" color="#0EA5A4" />
         <Text className="mt-3 text-sm font-semibold text-slate-400">Loading Profile...</Text>
       </SafeAreaView>
@@ -235,15 +243,19 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
 
   const citizenSatisfaction = performance?.charts?.qualityMetrics?.citizenSatisfaction ?? 100;
 
-  const officerName = performance?.officer?.fullName || fieldOfficer?.fullName || profile?.name || 'Field Officer';
-  const officerEmail = performance?.officer?.email || fieldOfficer?.email || profile?.email || 'N/A';
-  const officerPhone = performance?.officer?.phone || fieldOfficer?.phone || profile?.phone || 'N/A';
+  const officerName =
+    performance?.officer?.fullName || fieldOfficer?.fullName || profile?.name || 'Field Officer';
+  const officerEmail =
+    performance?.officer?.email || fieldOfficer?.email || profile?.email || 'N/A';
+  const officerPhone =
+    performance?.officer?.phone || fieldOfficer?.phone || profile?.phone || 'N/A';
   const rawDepartment = performance?.officer?.department || fieldOfficer?.department || '';
-  const departmentLabel = rawDepartment ? (DEPARTMENT_LABELS[rawDepartment] || rawDepartment) : 'N/A';
+  const departmentLabel = rawDepartment ? DEPARTMENT_LABELS[rawDepartment] || rawDepartment : 'N/A';
   const city = performance?.officer?.city || fieldOfficer?.city || 'N/A';
   const district = performance?.officer?.district || fieldOfficer?.district || 'N/A';
   const state = performance?.officer?.state || fieldOfficer?.state || 'N/A';
-  const specialisations = performance?.officer?.specialisations || fieldOfficer?.specialisations || [];
+  const specialisations =
+    performance?.officer?.specialisations || fieldOfficer?.specialisations || [];
 
   const rating = summary.rating;
   const efficiencyScore = summary.efficiencyScore;
@@ -317,33 +329,33 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
       { cancelable: true }
     );
   };
-  
+
   const handleImageCaptured = async (uri: string) => {
     try {
       setShowImagePicker(false);
       setIsUploading(true);
-      
+
       const response = await fetch(uri);
       const blob = await response.blob();
-      
+
       const postUrl = await generateUploadUrl();
       const resultUpload = await fetch(postUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'image/jpeg' },
         body: blob,
       });
-      
+
       if (!resultUpload.ok) {
         throw new Error('Failed to upload image');
       }
-      
+
       const { storageId } = await resultUpload.json();
-      
+
       await updateProfilePicture({
         userId: profile.userId as Id<'users'>,
         profilePicture: storageId,
       });
-      
+
       Alert.alert('Success', 'Profile picture updated successfully!');
     } catch (error) {
       console.error('Error uploading profile picture:', error);
@@ -376,14 +388,14 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
         Alert.alert('Permission Denied', 'Gallery permission is required to select photos');
         return;
       }
-      
+
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
       });
-      
+
       if (!result.canceled && result.assets[0]) {
         await handleImageCaptured(result.assets[0].uri);
       }
@@ -459,12 +471,11 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
 
           {/* Avatar */}
           <View style={styles.avatarRing}>
-            <TouchableOpacity 
-              activeOpacity={0.8} 
+            <TouchableOpacity
+              activeOpacity={0.8}
               onPress={() => setShowImagePicker(true)}
               disabled={isUploading}
-              style={{ flex: 1, width: '100%', height: '100%' }}
-            >
+              style={{ flex: 1, width: '100%', height: '100%' }}>
               <LinearGradient
                 colors={
                   isDark
@@ -475,25 +486,26 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
                 {isUploading ? (
                   <ActivityIndicator color={isDark ? '#38BDF8' : '#0EA5A4'} />
                 ) : fieldOfficer?.profilePictureUrl ? (
-                  <Image 
-                    source={{ uri: fieldOfficer.profilePictureUrl }} 
-                    style={{ width: '100%', height: '100%' }} 
-                    resizeMode="cover" 
+                  <Image
+                    source={{ uri: fieldOfficer.profilePictureUrl }}
+                    style={{ width: '100%', height: '100%' }}
+                    resizeMode="cover"
                   />
                 ) : (
                   <Text style={styles.avatarInitials}>{initials}</Text>
                 )}
-                
+
                 {/* Camera Icon Overlay */}
                 {!isUploading && (
-                  <View style={{
-                    position: 'absolute',
-                    bottom: 0,
-                    width: '100%',
-                    backgroundColor: 'rgba(0,0,0,0.5)',
-                    paddingVertical: 4,
-                    alignItems: 'center'
-                  }}>
+                  <View
+                    style={{
+                      position: 'absolute',
+                      bottom: 0,
+                      width: '100%',
+                      backgroundColor: 'rgba(0,0,0,0.5)',
+                      paddingVertical: 4,
+                      alignItems: 'center',
+                    }}>
                     <Camera size={12} color="#FFF" />
                   </View>
                 )}
@@ -502,7 +514,7 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
           </View>
 
           {/* Name */}
-          <Text className="mb-1 mt-4 text-[26px] font-black tracking-tight text-white text-center px-4">
+          <Text className="mb-1 mt-4 px-4 text-center text-[26px] font-black tracking-tight text-white">
             {officerName}
           </Text>
 
@@ -655,7 +667,10 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
               <View className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
                 <View
                   className="h-full rounded-full"
-                  style={[styles.progressBar, { width: `${onTimeRate}%`, backgroundColor: '#0EA5A4' }]}
+                  style={[
+                    styles.progressBar,
+                    { width: `${onTimeRate}%`, backgroundColor: '#0EA5A4' },
+                  ]}
                 />
               </View>
             </View>
@@ -664,12 +679,17 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
                 <Text className="text-[12px] font-semibold text-slate-500 dark:text-slate-400">
                   Quality Score (First-Time Fix)
                 </Text>
-                <Text className="text-[12px] font-extrabold text-amber-500">{firstTimeFixRate}%</Text>
+                <Text className="text-[12px] font-extrabold text-amber-500">
+                  {firstTimeFixRate}%
+                </Text>
               </View>
               <View className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
                 <View
                   className="h-full rounded-full"
-                  style={[styles.progressBar, { width: `${firstTimeFixRate}%`, backgroundColor: '#F59E0B' }]}
+                  style={[
+                    styles.progressBar,
+                    { width: `${firstTimeFixRate}%`, backgroundColor: '#F59E0B' },
+                  ]}
                 />
               </View>
             </View>
@@ -678,17 +698,28 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
                 <Text className="text-[12px] font-semibold text-slate-500 dark:text-slate-400">
                   Citizen Satisfaction
                 </Text>
-                <Text className="text-[12px] font-extrabold text-emerald-600">{Math.round(citizenSatisfaction)}%</Text>
+                <Text className="text-[12px] font-extrabold text-emerald-600">
+                  {Math.round(citizenSatisfaction)}%
+                </Text>
               </View>
               <View className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
                 <View
                   className="h-full rounded-full"
-                  style={[styles.progressBar, { width: `${Math.round(citizenSatisfaction)}%`, backgroundColor: '#10B981' }]}
+                  style={[
+                    styles.progressBar,
+                    { width: `${Math.round(citizenSatisfaction)}%`, backgroundColor: '#10B981' },
+                  ]}
                 />
               </View>
             </View>
           </View>
         </View>
+
+        {/* ── My Field Operations (Site Visit Analytics V2.2) ── */}
+        <FieldOperationsAnalyticsCard
+          userId={validUserId}
+          enabled={fieldOfficer?.accountApproved === true}
+        />
 
         {/* ── Activity Streak ── */}
         <View className="mb-4 rounded-3xl bg-white p-5 dark:bg-slate-900" style={styles.card}>
@@ -812,13 +843,13 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
               Specialisations
             </Text>
           </View>
-          
+
           <View className="flex-row flex-wrap gap-2.5">
             {specialisations.length > 0 ? (
               specialisations.map((spec: string, index: number) => (
-                <View 
-                  key={index} 
-                  className="rounded-full bg-purple-50 px-4 py-2 border border-purple-100 dark:bg-purple-900/20 dark:border-purple-800/50">
+                <View
+                  key={index}
+                  className="rounded-full border border-purple-100 bg-purple-50 px-4 py-2 dark:border-purple-800/50 dark:bg-purple-900/20">
                   <Text className="text-[13px] font-bold text-purple-700 dark:text-purple-300">
                     {spec}
                   </Text>
@@ -843,21 +874,37 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
             </Text>
           </View>
           <View className="gap-3.5">
-            <View className="flex-row items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-850">
-              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">First-Time Fix Rate</Text>
-              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">{summary.firstTimeFixRate}%</Text>
+            <View className="dark:border-slate-850 flex-row items-center justify-between border-b border-slate-100 pb-3">
+              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                First-Time Fix Rate
+              </Text>
+              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">
+                {summary.firstTimeFixRate}%
+              </Text>
             </View>
-            <View className="flex-row items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-850">
-              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">Rework Count</Text>
-              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">{summary.reworkCount}</Text>
+            <View className="dark:border-slate-850 flex-row items-center justify-between border-b border-slate-100 pb-3">
+              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                Rework Count
+              </Text>
+              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">
+                {summary.reworkCount}
+              </Text>
             </View>
-            <View className="flex-row items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-850">
-              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">Reopen Count</Text>
-              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">{summary.reopenCount}</Text>
+            <View className="dark:border-slate-850 flex-row items-center justify-between border-b border-slate-100 pb-3">
+              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                Reopen Count
+              </Text>
+              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">
+                {summary.reopenCount}
+              </Text>
             </View>
             <View className="flex-row items-center justify-between">
-              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">Escalated Count</Text>
-              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">{summary.escalatedCount}</Text>
+              <Text className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                Escalated Count
+              </Text>
+              <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">
+                {summary.escalatedCount}
+              </Text>
             </View>
           </View>
         </View>
@@ -874,7 +921,9 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
           </View>
           {performance?.recentIssues && performance.recentIssues.length > 0 ? (
             performance.recentIssues.map((issue: any) => (
-              <View key={issue._id} className="mb-3.5 border-b border-slate-100 pb-3 last:border-0 last:pb-0 dark:border-slate-800">
+              <View
+                key={issue._id}
+                className="mb-3.5 border-b border-slate-100 pb-3 last:border-0 last:pb-0 dark:border-slate-800">
                 <View className="flex-row items-center justify-between">
                   <Text className="text-[14px] font-extrabold text-slate-800 dark:text-slate-200">
                     {issue.issueCode}
@@ -883,17 +932,21 @@ export default function FieldProfileTab({ user, profile, onLogout }: FieldProfil
                     {issue.citizenRating !== undefined && issue.citizenRating !== null && (
                       <>
                         <Star size={12} color="#F59E0B" fill="#F59E0B" />
-                        <Text className="text-[12px] font-bold text-amber-500">{issue.citizenRating}</Text>
+                        <Text className="text-[12px] font-bold text-amber-500">
+                          {issue.citizenRating}
+                        </Text>
                       </>
                     )}
                   </View>
                 </View>
-                <Text className="text-[13px] font-semibold text-slate-600 dark:text-slate-400 mt-0.5" numberOfLines={1}>
+                <Text
+                  className="mt-0.5 text-[13px] font-semibold text-slate-600 dark:text-slate-400"
+                  numberOfLines={1}>
                   {issue.title}
                 </Text>
-                <View className="flex-row justify-between items-center mt-1.5">
-                  <View className="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-850">
-                    <Text className="text-[10px] font-bold text-slate-500 capitalize dark:text-slate-400">
+                <View className="mt-1.5 flex-row items-center justify-between">
+                  <View className="dark:bg-slate-850 rounded bg-slate-100 px-1.5 py-0.5">
+                    <Text className="text-[10px] font-bold capitalize text-slate-500 dark:text-slate-400">
                       {issue.status}
                     </Text>
                   </View>

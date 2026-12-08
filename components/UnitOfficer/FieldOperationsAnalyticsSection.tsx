@@ -71,6 +71,11 @@ export const FieldOperationsAnalyticsSection = React.memo(function FieldOperatio
     userId ? { userId, period, timezoneOffsetMinutes: tzOffset } : 'skip'
   );
 
+  const checklistAnalytics = useQuery(
+    api.siteVisitAnalytics.getChecklistAnalytics,
+    userId ? { userId, period } : 'skip'
+  );
+
   const inspectedOfficerData = useQuery(
     api.siteVisitAnalytics.getUnitOfficerVisitAnalytics,
     userId && selectedOfficerId
@@ -517,6 +522,35 @@ export const FieldOperationsAnalyticsSection = React.memo(function FieldOperatio
               <Text style={[styles.kpiLbl, { color: mutedText }]}>Avg Visits / Resolved Issue</Text>
             </View>
           </View>
+
+          {checklistAnalytics && (
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                borderRadius: 12,
+                backgroundColor: subSurface,
+                borderWidth: 1,
+                borderColor: subBorder,
+              }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: primaryText }}>
+                  Work Checklist QA Compliance
+                </Text>
+                <Text style={{ fontSize: 10.5, color: mutedText, marginTop: 1 }}>
+                  {checklistAnalytics.summary.totalChecklists} checklists ·{' '}
+                  {checklistAnalytics.summary.aiAssistedCount} AI-assisted ·{' '}
+                  {checklistAnalytics.summary.blockedTasksCount} blocked items
+                </Text>
+              </View>
+              <Text style={{ fontSize: 14, fontWeight: '900', color: '#0D9488' }}>
+                {formatRate(checklistAnalytics.summary.mandatoryCompletionRate)}
+              </Text>
+            </View>
+          )}
 
           {/* Compact Segmented Sub-View Switcher (prevents mobile clutter) */}
           <ScrollView

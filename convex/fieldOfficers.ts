@@ -4,6 +4,7 @@ import { mutation, query } from './_generated/server';
 import { Id } from './_generated/dataModel';
 import { auditIssueActionMobile } from './mobileAuditLogger';
 import { evaluateIssueVisitCompliance, resolveApprovedFieldOfficer } from './fieldVisits';
+import { evaluateIssueChecklistCompliance, markChecklistSubmitted } from './workChecklists';
 import {
   resolveEffectiveVisitVerification,
   resolveIssueWorkCycle,
@@ -246,6 +247,17 @@ export const authorizeResolutionUpload = mutation({
 
     if (!compliance.actions.uploadEvidence.allowed) {
       throw new ConvexError(compliance.actions.uploadEvidence.message);
+    }
+
+    const checklistGate = await evaluateIssueChecklistCompliance(ctx, {
+      issue,
+      context: 'evidence',
+    });
+    if (!checklistGate.compliance.canUploadEvidence) {
+      throw new ConvexError(
+        checklistGate.compliance.blockingReasons[0] ||
+          'An approved Work Checklist is required before authorizing evidence uploads.'
+      );
     }
 
     const activeVisit = compliance.activeVisit;
@@ -640,6 +652,17 @@ export const startWork = mutation({
       throw new ConvexError(compliance.actions.startWork.message);
     }
 
+    const checklistGate = await evaluateIssueChecklistCompliance(ctx, {
+      issue,
+      context: 'start_work',
+    });
+    if (!checklistGate.compliance.canStartWork) {
+      throw new ConvexError(
+        checklistGate.compliance.blockingReasons[0] ||
+          'Work Checklist must be approved and pre-work gates completed before starting work.'
+      );
+    }
+
     const now = Date.now();
 
     // Update issue status to "in_progress" and ensure workCycle is initialized
@@ -827,6 +850,21 @@ export const submitFieldOfficerWork = mutation({
       throw new ConvexError(compliance.actions.submitResolution.message);
     }
 
+    const checklistGate = await evaluateIssueChecklistCompliance(ctx, {
+      issue: {
+        ...issue,
+        beforePhotos: args.beforePhotos,
+        afterPhotos: args.afterPhotos,
+      },
+      context: 'submit',
+    });
+    if (!checklistGate.compliance.canSubmitResolution) {
+      throw new ConvexError(
+        checklistGate.compliance.blockingReasons[0] ||
+          'All mandatory Work Checklist tasks and linked evidence must be completed before final submission.'
+      );
+    }
+
     await verifySubmittedEvidenceIds(ctx, {
       issue,
       officerProfileId: officerProfile._id,
@@ -858,6 +896,8 @@ export const submitFieldOfficerWork = mutation({
       workCycle: compliance.workCycle,
       verificationDraft: undefined,
     });
+
+    await markChecklistSubmitted(ctx, args.issueId, compliance.workCycle);
 
     // Timeline entry
     await ctx.db.insert('issueUpdates', {

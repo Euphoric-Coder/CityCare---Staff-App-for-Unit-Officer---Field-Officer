@@ -3,6 +3,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { v } from 'convex/values';
 import { action } from './_generated/server';
+import { validateAndSanitizeAiSuggestedItems } from '../lib/checklistConfig';
 
 const reviewIssueArgs = {
   mode: v.union(v.literal('scan'), v.literal('suggest')),
@@ -233,7 +234,16 @@ Required JSON structure:
   "reason": "Concise explanation based on the supplied report.",
   "actionRecommendation": "Recommended next step for the Unit Officer.",
   "imageAuthentic": true,
-  "imageAuthenticityReason": "Visual consistency assessment and its limitations."
+  "imageAuthenticityReason": "Visual consistency assessment and its limitations.",
+  "suggestedWorkChecklist": [
+    {
+      "title": "Optional concise field task recommendation under 100 chars",
+      "phase": "pre_work",
+      "required": true,
+      "evidenceRequirement": "before_photo",
+      "rationale": "Why helpful for this specific issue"
+    }
+  ]
 }
 `.trim();
 }
@@ -523,7 +533,13 @@ export const reviewIssueWithGemini = action({
         throw new Error('Gemini returned an empty response.');
       }
 
-      return safelyParseGeminiJson(responseText);
+      const parsed = safelyParseGeminiJson(responseText);
+      if (args.mode === 'scan' && parsed && typeof parsed === 'object') {
+        parsed.suggestedWorkChecklist = Array.isArray(parsed.suggestedWorkChecklist)
+          ? validateAndSanitizeAiSuggestedItems(parsed.suggestedWorkChecklist).slice(0, 4)
+          : [];
+      }
+      return parsed;
     } catch (error) {
       console.error('Gemini issue review failed:', error);
 

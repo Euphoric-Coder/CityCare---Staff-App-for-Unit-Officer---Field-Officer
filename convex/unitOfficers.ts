@@ -6,6 +6,12 @@ import { Id } from './_generated/dataModel';
 import { awardCitizenPoints, checkAndAwardCitizenBadges } from 'lib/gamificationAwards';
 import { auditIssueActionMobile } from './mobileAuditLogger';
 import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
+import {
+  evaluateIssueChecklistCompliance,
+  handleIssueReworkChecklistTransition,
+  markChecklistVerified,
+  supersedeChecklistsForIssue,
+} from './workChecklists';
 
 export const getUnitOfficerByUserId = query({
   args: { userId: v.id('users') },
@@ -479,6 +485,8 @@ export const rejectIssue = mutation({
       performerRole: 'unit_officer',
     });
 
+    await supersedeChecklistsForIssue(ctx, args.issueId, 'Issue rejected by Unit Officer');
+
     if (args.status === 'reopened') {
       // Add the Issue Timeline Update for reopened issue
       await ctx.db.insert('issueUpdates', {
@@ -701,6 +709,25 @@ export const assignIssueToFieldOfficer = mutation({
 
     const now = Date.now();
 
+    const currentCycle = resolveIssueWorkCycle(issue);
+    const checklistGate = await evaluateIssueChecklistCompliance(ctx, {
+      issue,
+      context: 'assignment',
+    });
+
+    const isLegacyReassignWithoutChecklist = Boolean(
+      args.isReassign &&
+        issue.assignedFieldOfficer &&
+        !checklistGate.checklist &&
+        issue.workChecklistPolicyApplied !== true
+    );
+
+    if (!checklistGate.compliance.canAssignFieldOfficer && !isLegacyReassignWithoutChecklist) {
+      throw new Error(
+        'WORK_CHECKLIST_APPROVAL_REQUIRED: Review and approve a Work Checklist before assigning a Field Officer.'
+      );
+    }
+
     let previousFOId = '';
 
     // Handle reassignmet
@@ -795,6 +822,53 @@ export const assignIssueToFieldOfficer = mutation({
         reason: 'Automatically cancelled: issue reassigned to another Field Officer.',
         performedByUserId: args.assignedBy,
         performerRole: 'unit_officer',
+      });
+
+      if (checklistGate.checklist && checklistGate.compliance.approved) {
+        const clonedItems = (checklistGate.checklist.items ?? []).map((item: any, idx: number) => ({
+          ...item,
+          order: idx + 1,
+          status: item.status === 'completed' ? 'completed' : 'pending',
+        }));
+        await supersedeChecklistsForIssue(
+          ctx,
+          args.issueId,
+          'Field Officer reassigned to new cycle',
+          currentCycle
+        );
+        const clonedChecklistId = await ctx.db.insert('issueChecklists', {
+          issueId: args.issueId,
+          workCycle: nextWorkCycle,
+          category: checklistGate.checklist.category,
+          subCategory: checklistGate.checklist.subCategory,
+          templateId: checklistGate.checklist.templateId,
+          templateVersion: checklistGate.checklist.templateVersion,
+          generationSource: checklistGate.checklist.generationSource,
+          aiModel: checklistGate.checklist.aiModel,
+          aiPromptVersion: checklistGate.checklist.aiPromptVersion,
+          status: 'approved',
+          approvedBy: checklistGate.checklist.approvedBy ?? args.assignedBy,
+          approvedAt: now,
+          approvalNotes: 'Carried forward on Field Officer reassignment',
+          items: clonedItems,
+          createdBy: args.assignedBy,
+          createdAt: now,
+          updatedAt: now,
+        });
+        await ctx.db.patch(args.issueId, {
+          activeChecklistId: clonedChecklistId,
+          workChecklistPolicyApplied: true,
+        });
+      } else {
+        await ctx.db.patch(args.issueId, {
+          activeChecklistId: undefined,
+          workChecklistPolicyApplied: true,
+        });
+      }
+    } else if (checklistGate.checklist) {
+      await ctx.db.patch(args.issueId, {
+        activeChecklistId: checklistGate.checklist._id,
+        workChecklistPolicyApplied: true,
       });
     }
 
@@ -943,6 +1017,8 @@ export const approveIssueResolution = mutation({
       status: 'resolved',
       resolvedAt: now,
     });
+
+    await markChecklistVerified(ctx, args.issueId, resolveIssueWorkCycle(issue));
 
     await autoCloseActiveVisitForIssue(ctx, {
       issue: { ...issue, status: 'resolved' },
@@ -1095,6 +1171,14 @@ export const requestRework = mutation({
         'Automatically cancelled: issue returned for rework; initiate a new site visit for rework.',
       performedByUserId: args.updatedBy,
       performerRole: 'unit_officer',
+    });
+
+    await handleIssueReworkChecklistTransition(ctx, {
+      issue,
+      nextWorkCycle: resolveIssueWorkCycle(issue) + 1,
+      performedByUserId: args.updatedBy,
+      reworkNote: args.note,
+      reasons: args.reasons,
     });
 
     // Add issue update in issue timeline
@@ -1490,6 +1574,17 @@ export const reopenIssue = mutation({
       reason: 'Automatically cancelled: issue reopened by Unit Officer.',
       performedByUserId: args.userId,
       performerRole: 'unit_officer',
+    });
+
+    await supersedeChecklistsForIssue(
+      ctx,
+      args.issueId,
+      'Issue reopened by Unit Officer',
+      resolveIssueWorkCycle(issue)
+    );
+    await ctx.db.patch(args.issueId, {
+      activeChecklistId: undefined,
+      workChecklistPolicyApplied: true,
     });
 
     // Adds the Issue Update for reopening with reason and category details

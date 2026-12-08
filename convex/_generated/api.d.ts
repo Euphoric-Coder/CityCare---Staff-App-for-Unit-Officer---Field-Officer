@@ -14,6 +14,7 @@ import type * as admin from "../admin.js";
 import type * as auditLogs from "../auditLogs.js";
 import type * as auth from "../auth.js";
 import type * as badges from "../badges.js";
+import type * as checklistTemplates from "../checklistTemplates.js";
 import type * as cityAdmin from "../cityAdmin.js";
 import type * as cityAdminRewards from "../cityAdminRewards.js";
 import type * as crons from "../crons.js";
@@ -49,6 +50,8 @@ import type * as siteVisitAnalytics from "../siteVisitAnalytics.js";
 import type * as slaMonitoring from "../slaMonitoring.js";
 import type * as unitOfficers from "../unitOfficers.js";
 import type * as users from "../users.js";
+import type * as workChecklistAi from "../workChecklistAi.js";
+import type * as workChecklists from "../workChecklists.js";
 
 import type {
   ApiFromModules,
@@ -63,6 +66,7 @@ declare const fullApi: ApiFromModules<{
   auditLogs: typeof auditLogs;
   auth: typeof auth;
   badges: typeof badges;
+  checklistTemplates: typeof checklistTemplates;
   cityAdmin: typeof cityAdmin;
   cityAdminRewards: typeof cityAdminRewards;
   crons: typeof crons;
@@ -98,6 +102,8 @@ declare const fullApi: ApiFromModules<{
   slaMonitoring: typeof slaMonitoring;
   unitOfficers: typeof unitOfficers;
   users: typeof users;
+  workChecklistAi: typeof workChecklistAi;
+  workChecklists: typeof workChecklists;
 }>;
 
 /**

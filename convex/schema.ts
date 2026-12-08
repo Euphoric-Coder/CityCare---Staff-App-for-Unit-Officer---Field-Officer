@@ -36,6 +36,88 @@ const siteVisitPhaseReviewValidator = v.object({
   reviewNotes: v.optional(v.string()),
 });
 
+const checklistPhaseValidator = v.union(
+  v.literal('pre_work'),
+  v.literal('work_execution'),
+  v.literal('post_work')
+);
+
+const checklistEvidenceRequirementValidator = v.union(
+  v.literal('none'),
+  v.literal('before_photo'),
+  v.literal('after_photo'),
+  v.literal('both'),
+  v.literal('note')
+);
+
+const checklistItemSourceValidator = v.union(
+  v.literal('system_template'),
+  v.literal('city_template'),
+  v.literal('ai_suggested'),
+  v.literal('unit_officer_custom'),
+  v.literal('rework')
+);
+
+const checklistItemStatusValidator = v.union(
+  v.literal('pending'),
+  v.literal('completed'),
+  v.literal('blocked'),
+  v.literal('not_applicable')
+);
+
+const checklistTemplateItemValidator = v.object({
+  itemKey: v.string(),
+  title: v.string(),
+  description: v.optional(v.string()),
+  phase: checklistPhaseValidator,
+  required: v.boolean(),
+  protected: v.boolean(),
+  startWorkGate: v.optional(v.boolean()),
+  evidenceRequirement: checklistEvidenceRequirementValidator,
+  order: v.number(),
+  source: v.optional(checklistItemSourceValidator),
+  rationale: v.optional(v.string()),
+});
+
+const issueChecklistItemValidator = v.object({
+  itemId: v.string(),
+  title: v.string(),
+  description: v.optional(v.string()),
+  phase: checklistPhaseValidator,
+  required: v.boolean(),
+  protected: v.boolean(),
+  startWorkGate: v.optional(v.boolean()),
+  evidenceRequirement: checklistEvidenceRequirementValidator,
+  source: checklistItemSourceValidator,
+  aiConfidence: v.optional(v.number()),
+  aiRationale: v.optional(v.string()),
+  order: v.number(),
+  status: checklistItemStatusValidator,
+  completedBy: v.optional(v.string()),
+  completedAt: v.optional(v.number()),
+  completionNotes: v.optional(v.string()),
+  blockedReasonCode: v.optional(v.string()),
+  blockedReason: v.optional(v.string()),
+  notApplicableReasonCode: v.optional(v.string()),
+  notApplicableReason: v.optional(v.string()),
+  notApplicableReviewStatus: v.optional(
+    v.union(
+      v.literal('not_required'),
+      v.literal('pending'),
+      v.literal('approved'),
+      v.literal('rejected')
+    )
+  ),
+  notApplicableReviewedBy: v.optional(v.string()),
+  notApplicableReviewedAt: v.optional(v.number()),
+  linkedEvidenceStorageIds: v.optional(v.array(v.string())),
+  linkedBeforeStorageIds: v.optional(v.array(v.string())),
+  linkedAfterStorageIds: v.optional(v.array(v.string())),
+  addedPostApproval: v.optional(v.boolean()),
+  addedBy: v.optional(v.string()),
+  addedAt: v.optional(v.number()),
+});
+
 export default defineSchema({
   users: defineTable({
     fullName: v.string(),
@@ -563,6 +645,23 @@ export default defineSchema({
     reopenReason: v.union(v.string(), v.null()),
     isReopened: v.boolean(),
 
+    workChecklistPolicyApplied: v.optional(v.boolean()),
+    activeChecklistId: v.optional(v.id('issueChecklists')),
+    checklistAdvisoryReview: v.optional(
+      v.object({
+        summary: v.string(),
+        overallReadiness: v.union(
+          v.literal('ready_for_review'),
+          v.literal('needs_attention'),
+          v.literal('incomplete_evidence')
+        ),
+        concerns: v.array(v.string()),
+        model: v.optional(v.string()),
+        reviewedAt: v.number(),
+        requestedBy: v.optional(v.id('users')),
+      })
+    ),
+
     createdAt: v.number(),
   })
     .index('by_reporter', ['reportedBy'])
@@ -1050,4 +1149,84 @@ export default defineSchema({
     .index('by_city_timestamp', ['city', 'timestamp'])
     .index('by_category', ['actionCategory'])
     .index('by_timestamp', ['timestamp']),
+
+  checklistTemplates: defineTable({
+    templateKey: v.string(),
+    name: v.string(),
+    description: v.optional(v.string()),
+    scope: v.union(v.literal('system'), v.literal('city')),
+    city: v.optional(v.string()),
+    category: v.string(),
+    subCategory: v.optional(v.string()),
+    department: v.optional(v.string()),
+    version: v.number(),
+    status: v.union(v.literal('draft'), v.literal('published'), v.literal('archived')),
+    parentTemplateId: v.optional(v.id('checklistTemplates')),
+    baseSystemTemplateId: v.optional(v.id('checklistTemplates')),
+    items: v.array(checklistTemplateItemValidator),
+    createdBy: v.optional(v.id('users')),
+    createdByRole: v.optional(v.union(v.literal('admin'), v.literal('city_admin'), v.literal('system'))),
+    updatedBy: v.optional(v.id('users')),
+    publishedBy: v.optional(v.id('users')),
+    publishedAt: v.optional(v.number()),
+    archivedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_category', ['category'])
+    .index('by_category_subcategory', ['category', 'subCategory'])
+    .index('by_scope_status', ['scope', 'status'])
+    .index('by_city_status', ['city', 'status']),
+
+  issueChecklists: defineTable({
+    issueId: v.id('issues'),
+    workCycle: v.number(),
+    category: v.string(),
+    subCategory: v.optional(v.string()),
+    templateId: v.optional(v.id('checklistTemplates')),
+    templateVersion: v.optional(v.number()),
+    generationSource: v.union(
+      v.literal('template'),
+      v.literal('ai_plus_template'),
+      v.literal('unit_officer_manual'),
+      v.literal('rework_carry_forward')
+    ),
+    aiModel: v.optional(v.string()),
+    aiPromptVersion: v.optional(v.string()),
+    generationFingerprint: v.optional(v.string()),
+    generationAttempts: v.optional(v.number()),
+    lastGeneratedAt: v.optional(v.number()),
+    aiFallbackUsed: v.optional(v.boolean()),
+    aiFallbackReason: v.optional(v.string()),
+    status: v.union(
+      v.literal('draft'),
+      v.literal('approved'),
+      v.literal('in_progress'),
+      v.literal('submitted'),
+      v.literal('verified'),
+      v.literal('rework_required'),
+      v.literal('superseded')
+    ),
+    approvedBy: v.optional(v.id('users')),
+    approvedAt: v.optional(v.number()),
+    approvalNotes: v.optional(v.string()),
+    supersededReason: v.optional(v.string()),
+    amendmentHistory: v.optional(
+      v.array(
+        v.object({
+          amendedBy: v.id('users'),
+          amendedAt: v.number(),
+          reason: v.string(),
+          summary: v.string(),
+        })
+      )
+    ),
+    items: v.array(issueChecklistItemValidator),
+    createdBy: v.optional(v.id('users')),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_issue', ['issueId'])
+    .index('by_issue_cycle', ['issueId', 'workCycle'])
+    .index('by_issue_cycle_status', ['issueId', 'workCycle', 'status']),
 });

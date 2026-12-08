@@ -21,6 +21,7 @@ import {
   buildTimeBuckets,
 } from '../lib/cityIssueAnalytics';
 import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
+import { supersedeChecklistsForIssue } from './workChecklists';
 
 const normalizeKey = (val) => (val || '').toLowerCase().trim();
 
@@ -1432,6 +1433,16 @@ export const assignOrReassignFieldOfficer = mutation({
         performedByUserId: args.cityAdminUserId,
         performerRole: 'city_admin',
       });
+      await supersedeChecklistsForIssue(
+        ctx,
+        issue._id,
+        'Field Officer reassigned by City Admin',
+        resolveIssueWorkCycle(issue)
+      );
+      await ctx.db.patch(issue._id, {
+        activeChecklistId: undefined,
+        workChecklistPolicyApplied: true,
+      });
     }
 
     // 4. Create timeline entry
@@ -1598,6 +1609,16 @@ export const changeIssueClassification = mutation({
           'Automatically cancelled: Field Officer assignment cleared due to issue reclassification.',
         performedByUserId: args.cityAdminUserId,
         performerRole: 'city_admin',
+      });
+      await supersedeChecklistsForIssue(
+        ctx,
+        issue._id,
+        'Issue category/department reclassified by City Admin',
+        resolveIssueWorkCycle(issue)
+      );
+      await ctx.db.patch(issue._id, {
+        activeChecklistId: undefined,
+        workChecklistPolicyApplied: true,
       });
     }
 

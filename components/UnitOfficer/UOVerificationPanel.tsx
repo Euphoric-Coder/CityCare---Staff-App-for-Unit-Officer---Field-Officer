@@ -52,7 +52,7 @@ import { Issue, IssueUpdate, MappedIssue } from 'lib/types';
 import { useUser } from 'context/UserContext';
 import { Id } from 'convex/_generated/dataModel';
 import { api } from 'convex/_generated/api';
-import { useMutation } from 'convex/react';
+import { useAction, useMutation } from 'convex/react';
 import SiteVisitHistorySection, { SiteVisitHistoryItem } from 'components/SiteVisitHistorySection';
 import SiteVisitComplianceCard, {
   SiteVisitComplianceSummaryPayload,
@@ -499,6 +499,7 @@ interface UOVerificationPanelProps {
   onRework: (note: string, updatedIssue: Issue) => void;
   visitHistory?: SiteVisitHistoryItem[];
   visitCompliance?: SiteVisitComplianceSummaryPayload | null;
+  checklistData?: any;
 }
 
 export default function UOVerificationPanel({
@@ -507,6 +508,7 @@ export default function UOVerificationPanel({
   onRework,
   visitHistory,
   visitCompliance,
+  checklistData,
 }: UOVerificationPanelProps) {
   const user = useUser();
 
@@ -545,6 +547,23 @@ export default function UOVerificationPanel({
   const approveIssueResolution = useMutation(api.unitOfficers.approveIssueResolution);
 
   const requestRework = useMutation(api.unitOfficers.requestRework);
+  const assessSubmittedChecklist = useAction(api.workChecklistAi.assessSubmittedChecklistWithGemini);
+  const [isAssessingAi, setIsAssessingAi] = useState(false);
+
+  const handleRunAdvisoryCheck = async () => {
+    if (!user?.id || !issue.id) return;
+    setIsAssessingAi(true);
+    try {
+      await assessSubmittedChecklist({
+        userId: user.id as Id<'users'>,
+        issueId: issue.id as Id<'issues'>,
+      });
+    } catch (err: any) {
+      Alert.alert('Advisory Unavailable', String(err?.message ?? 'Could not run advisory check.'));
+    } finally {
+      setIsAssessingAi(false);
+    }
+  };
 
   const handleApprove = () => {
     setShowVerifyModal(true);
@@ -987,6 +1006,62 @@ export default function UOVerificationPanel({
                 )}
               </View>
             </Animated.View>
+          )}
+
+          {/* Work Checklist QA Summary */}
+          {checklistData?.checklist && (
+            <View
+              style={{
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                backgroundColor: isDark ? '#0B1324' : '#F8FAFC',
+                padding: 14,
+                gap: 8,
+              }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: isDark ? '#F1F5F9' : '#0F172A' }}>
+                  Work Checklist QA Review
+                </Text>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#0D9488' }}>
+                  {checklistData.compliance?.mandatoryCompletedCount ?? 0}/
+                  {checklistData.compliance?.mandatoryCount ?? 0} Mandatory
+                </Text>
+              </View>
+              <Text style={{ fontSize: 12, color: isDark ? '#94A3B8' : '#64748B' }}>
+                {checklistData.compliance?.statusSummary || 'Checklist status synced'}
+              </Text>
+              {checklistData.advisoryReview && (
+                <View
+                  style={{
+                    padding: 10,
+                    borderRadius: 12,
+                    backgroundColor: isDark ? 'rgba(124,58,237,0.12)' : '#F5F3FF',
+                    gap: 4,
+                  }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#7C3AED' }}>
+                    AI Advisory QA ({checklistData.advisoryReview.overallReadiness})
+                  </Text>
+                  <Text style={{ fontSize: 11, color: isDark ? '#DDD6FE' : '#4C1D95' }}>
+                    {checklistData.advisoryReview.summary}
+                  </Text>
+                </View>
+              )}
+              <TouchableOpacity
+                disabled={isAssessingAi}
+                onPress={handleRunAdvisoryCheck}
+                style={{
+                  alignSelf: 'flex-start',
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 9,
+                  backgroundColor: isDark ? 'rgba(124,58,237,0.18)' : '#EDE9FE',
+                }}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#7C3AED' }}>
+                  {isAssessingAi ? 'Assessing...' : 'Run AI Advisory QA Check'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           )}
 
           {/* Site Visit Compliance Summary & Audit Log (Unit Officer Audit) */}

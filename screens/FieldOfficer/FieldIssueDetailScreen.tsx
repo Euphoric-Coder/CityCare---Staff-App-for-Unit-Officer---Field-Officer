@@ -81,6 +81,7 @@ import SiteVisitEnforcementModal, {
   EnforcementProtectedAction,
 } from 'components/FieldOfficer/SiteVisitEnforcementModal';
 import SiteVisitHistorySection from 'components/SiteVisitHistorySection';
+import WorkChecklistExecutionCard from 'components/FieldOfficer/WorkChecklistExecutionCard';
 import CitizenMessagingInterface from 'components/CitizenMessagingInterface';
 import { getVisitPurposeLabel } from 'lib/siteVisitConfig';
 import { useMutation, useQuery } from 'convex/react';
@@ -424,6 +425,13 @@ export default function FieldIssueDetailScreen() {
       : 'skip'
   );
 
+  const issueChecklistData = useQuery(
+    api.workChecklists.getIssueChecklist,
+    user?.id && rawIssue?._id && isAssignedToCurrentOfficer
+      ? { userId: user.id as Id<'users'>, issueId: rawIssue._id }
+      : 'skip'
+  );
+
   // @ts-ignore
   // For creating an update on an issue by a Field Officer
   const createIssueUpdate = useMutation(api.issueUpdates.createIssueUpdate);
@@ -613,6 +621,15 @@ export default function FieldIssueDetailScreen() {
         action: 'start_work',
         decision: startDecision,
       });
+      return;
+    }
+
+    if (issueChecklistData?.compliance && !issueChecklistData.compliance.canStartWork) {
+      Alert.alert(
+        'Work Checklist Gate',
+        issueChecklistData.compliance.blockingReasons?.[0] ||
+          'Unit Officer approval and pre-work gates are required before starting work.'
+      );
       return;
     }
 
@@ -1272,6 +1289,32 @@ export default function FieldIssueDetailScreen() {
             visitHistory={issueVisitHistory}
           />
         </View>
+
+        {isAssignedToCurrentOfficer && rawIssue?._id && (
+          <WorkChecklistExecutionCard
+            issueId={rawIssue._id}
+            userId={user?.id as Id<'users'> | undefined}
+            issueStatus={issue.status}
+            beforePhotoCount={rawIssue?.beforePhotos?.length ?? 0}
+            afterPhotoCount={rawIssue?.afterPhotos?.length ?? 0}
+            onOpenEvidenceUpload={handleOpenWorkFlow}
+            onRequireSiteVisit={() => {
+              const dec = issueVisitCompliance?.actions.uploadEvidence;
+              if (dec) {
+                setEnforcementState({
+                  visible: true,
+                  action: 'upload_evidence',
+                  decision: dec,
+                });
+              } else {
+                siteVisitRef.current?.openCheckInModal({
+                  recommendedPurpose: 'start_work',
+                  contextMessage: 'Check in at the issue site to complete Work Checklist tasks.',
+                });
+              }
+            }}
+          />
+        )}
 
         {/* ── Collapsible Site Visit History ── */}
         <SiteVisitHistorySection
@@ -2702,10 +2745,24 @@ export default function FieldIssueDetailScreen() {
           issueId={issue.id}
           userId={user?.id as Id<'users'> | undefined}
           workCycle={issueVisitCompliance?.workCycle ?? rawIssue?.workCycle}
-          canCaptureNewEvidence={Boolean(issueVisitCompliance?.actions.uploadEvidence.allowed)}
-          canSubmitResolution={Boolean(issueVisitCompliance?.actions.submitResolution.allowed)}
-          captureBlockReason={issueVisitCompliance?.actions.uploadEvidence.message}
-          submitBlockReason={issueVisitCompliance?.actions.submitResolution.message}
+          canCaptureNewEvidence={Boolean(
+            issueVisitCompliance?.actions.uploadEvidence.allowed &&
+              (issueChecklistData?.compliance?.canUploadEvidence ?? true)
+          )}
+          canSubmitResolution={Boolean(
+            issueVisitCompliance?.actions.submitResolution.allowed &&
+              (issueChecklistData?.compliance?.canSubmitResolution ?? true)
+          )}
+          captureBlockReason={
+            !issueVisitCompliance?.actions.uploadEvidence.allowed
+              ? issueVisitCompliance?.actions.uploadEvidence.message
+              : issueChecklistData?.compliance?.blockingReasons?.[0]
+          }
+          submitBlockReason={
+            !issueVisitCompliance?.actions.submitResolution.allowed
+              ? issueVisitCompliance?.actions.submitResolution.message
+              : issueChecklistData?.compliance?.blockingReasons?.[0]
+          }
           existingDraft={rawIssue?.verificationDraft ?? null}
           previousWork={{
             afterPhotos: issue.afterPhotos,

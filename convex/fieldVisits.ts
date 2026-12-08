@@ -10,6 +10,9 @@ import {
   parseCoordinates,
 } from '../lib/location';
 import {
+  evaluateChecklistCompliance,
+} from '../lib/checklistConfig';
+import {
   canTransitionVisitPurpose,
   ComplianceReasonCode,
   formatVisitDuration,
@@ -89,7 +92,7 @@ export interface ActionComplianceDecision {
  * a future coordinated frontend + backend auth migration. Mandatory site visit enforcement
  * does not resolve this upstream authentication limitation.
  */
-async function resolveAuthenticatedUser(ctx: any, userId: Id<'users'>) {
+export async function resolveAuthenticatedUser(ctx: any, userId: Id<'users'>) {
   const identity = await ctx.auth?.getUserIdentity?.();
   if (identity && (!identity.subject || identity.subject !== String(userId))) {
     throw new ConvexError('Unauthorized: session identity mismatch.');
@@ -155,7 +158,7 @@ export async function resolveApprovedUnitOfficer(ctx: any, userId: Id<'users'>) 
   return { user, officer };
 }
 
-function isUnitOfficerInJurisdiction(unitOfficer: any, issue: any): boolean {
+export function isUnitOfficerInJurisdiction(unitOfficer: any, issue: any): boolean {
   if (issue.assignedUnitOfficer && issue.assignedUnitOfficer === unitOfficer.userId) {
     return true;
   }
@@ -1813,6 +1816,20 @@ export const checkOutFromIssue = mutation({
       checkOutNotes: args.checkOutNotes,
     });
 
+    if (normalizedCheckOut.visitOutcome === 'work_completed') {
+      const checklistCompliance = await resolveIssueChecklistComplianceForVisits(
+        ctx,
+        issue,
+        normalizedCheckOut.visitOutcome
+      );
+      if (!checklistCompliance.canCompleteWorkCheckout) {
+        throw new ConvexError(
+          checklistCompliance.blockingReasons[0] ||
+            'All mandatory Work Checklist tasks and required evidence must be completed before checking out with Work Completed.'
+        );
+      }
+    }
+
     const now = Date.now();
     const issueCoords = parseCoordinates(issue.latitude, issue.longitude);
     const hasClientGps =
@@ -2649,6 +2666,46 @@ export const cancelActiveVisit = mutation({
   },
 });
 
+async function resolveIssueChecklistComplianceForVisits(
+  ctx: any,
+  issue: any,
+  visitOutcome?: string | null
+) {
+  const workCycle = resolveIssueWorkCycle(issue);
+  const cycleChecklists = await ctx.db
+    .query('issueChecklists')
+    .withIndex('by_issue_cycle', (q: any) => q.eq('issueId', issue._id).eq('workCycle', workCycle))
+    .collect();
+  const nonSuperseded = cycleChecklists
+    .filter((c: any) => c.status !== 'superseded')
+    .sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  const checklist =
+    nonSuperseded.find((c: any) => c.status !== 'draft') ?? nonSuperseded[0] ?? null;
+
+  return evaluateChecklistCompliance({
+    issue: {
+      status: issue.status,
+      workCycle,
+      assignedFieldOfficer: issue.assignedFieldOfficer
+        ? String(issue.assignedFieldOfficer)
+        : null,
+      workChecklistPolicyApplied: issue.workChecklistPolicyApplied ?? false,
+      beforePhotos: Array.isArray(issue.beforePhotos) ? issue.beforePhotos.map(String) : [],
+      afterPhotos: Array.isArray(issue.afterPhotos) ? issue.afterPhotos.map(String) : [],
+    },
+    checklist: checklist
+      ? {
+          _id: String(checklist._id),
+          status: checklist.status,
+          workCycle: checklist.workCycle,
+          items: checklist.items ?? [],
+        }
+      : null,
+    context: 'checkout',
+    visitOutcome,
+  });
+}
+
 export const getIssueVisitCompliance = query({
   args: {
     userId: v.id('users'),
@@ -2662,6 +2719,7 @@ export const getIssueVisitCompliance = query({
     }
 
     const viewer = await resolveIssueVisitViewer(ctx, args.userId, issue);
+    const checklistCompliance = await resolveIssueChecklistComplianceForVisits(ctx, issue, null);
     const compliance = await evaluateIssueVisitCompliance(ctx, {
       issue,
       officerUserId:
@@ -2697,9 +2755,10 @@ export const getIssueVisitCompliance = query({
         enforceCheckInForEvidenceUpload: compliance.enforceCheckInForEvidenceUpload,
         enforceCheckOutForSubmission: compliance.enforceCheckOutForSubmission,
       },
-      canStartWork: compliance.canStartWork,
-      canUploadEvidence: compliance.canUploadEvidence,
-      canSubmitResolution: compliance.canSubmitResolution,
+      canStartWork: compliance.canStartWork && checklistCompliance.canStartWork,
+      canUploadEvidence: compliance.canUploadEvidence && checklistCompliance.canUploadEvidence,
+      canSubmitResolution: compliance.canSubmitResolution && checklistCompliance.canSubmitResolution,
+      checklistCompliance,
       requiresCheckIn: compliance.requiresCheckIn,
       requiresCheckOut: compliance.requiresCheckOut,
       requiresPurposeChange: compliance.requiresPurposeChange,

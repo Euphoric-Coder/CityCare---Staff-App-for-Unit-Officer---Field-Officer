@@ -3,6 +3,10 @@ import { query, mutation } from './_generated/server';
 import { v } from 'convex/values';
 import { auditIssueAction } from '../lib/auditLogger';
 import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
+import {
+  handleIssueReworkChecklistTransition,
+  supersedeChecklistsForIssue,
+} from './workChecklists';
 
 // Helper function to resolve the admin's database user ID (v.id("users"))
 async function resolveAdminUserId(ctx, adminUserIdStr) {
@@ -1620,6 +1624,16 @@ export const adminReassignIssue = mutation({
           performedByUserId: adminDbId,
           performerRole: 'admin',
         });
+        await supersedeChecklistsForIssue(
+          ctx,
+          args.issueId,
+          'Field Officer reassigned by System Admin',
+          resolveIssueWorkCycle(issue)
+        );
+        await ctx.db.patch(args.issueId, {
+          activeChecklistId: undefined,
+          workChecklistPolicyApplied: true,
+        });
       }
 
       const assignedIssues = newFO.assignedIssueIds || [];
@@ -2020,6 +2034,14 @@ export const adminSendForRework = mutation({
       reason: 'Automatically cancelled: issue returned for rework by Administrator.',
       performedByUserId: adminDbId,
       performerRole: 'admin',
+    });
+
+    await handleIssueReworkChecklistTransition(ctx, {
+      issue,
+      nextWorkCycle: resolveIssueWorkCycle(issue) + 1,
+      performedByUserId: adminDbId,
+      reworkNote: args.reworkComment,
+      reasons: [args.reworkReason],
     });
 
     // Timeline entry
@@ -2440,6 +2462,17 @@ export const adminReopenIssue = mutation({
       reason: 'Automatically cancelled: issue reopened by Administrator.',
       performedByUserId: adminDbId,
       performerRole: 'admin',
+    });
+
+    await supersedeChecklistsForIssue(
+      ctx,
+      args.issueId,
+      'Issue reopened by Administrator',
+      resolveIssueWorkCycle(issue)
+    );
+    await ctx.db.patch(args.issueId, {
+      activeChecklistId: undefined,
+      workChecklistPolicyApplied: true,
     });
 
     // Timeline entry

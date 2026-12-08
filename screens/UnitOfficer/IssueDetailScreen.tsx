@@ -107,6 +107,7 @@ import CitizenMessagingInterface from 'components/CitizenMessagingInterface';
 import { getDuplicateFlagsByIssueId } from 'lib/duplicateDetection';
 import DuplicateIssueCard from 'components/UnitOfficer/DuplicateIssueCard';
 import AIReviewCard from 'components/UnitOfficer/AIReviewCard';
+import WorkChecklistReviewCard from 'components/UnitOfficer/WorkChecklistReviewCard';
 import CurrentIssueTrendCard from 'components/UnitOfficer/CurrentIssueTrendCard';
 import { normalizeIssueForDuplicateDetection } from 'lib/trendAnalyzer';
 
@@ -565,6 +566,10 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
 
   // Assigns Issue to Field Officer
   const assignIssueToFieldOfficer = useMutation(api.unitOfficers.assignIssueToFieldOfficer);
+  const issueChecklistData = useQuery(
+    api.workChecklists.getIssueChecklist,
+    user?.id && issue?._id ? { userId: user.id as Id<'users'>, issueId: issue._id } : 'skip'
+  );
 
   // Extends SLA Deadline
   const extendSLADeadline = useMutation(api.unitOfficers.extendSLADeadline);
@@ -900,9 +905,17 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
         isReassign ? 'Reassigned' : 'Assigned',
         `Issue successfully ${isReassign ? 'reassigned' : 'assigned'} to ${officer.fullName}`
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      Alert.alert('Error', 'Failed to assign issue');
+      const raw = String(err?.data ?? err?.message ?? '').replace(/^ConvexError:\s*/i, '');
+      Alert.alert(
+        raw.includes('WORK_CHECKLIST_APPROVAL_REQUIRED')
+          ? 'Work Checklist Required'
+          : 'Error',
+        raw.includes('WORK_CHECKLIST_APPROVAL_REQUIRED')
+          ? 'Please generate/review and approve the Work Checklist above before assigning a Field Officer.'
+          : raw || 'Failed to assign issue'
+      );
     }
 
     // Reset UI
@@ -1945,6 +1958,14 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                 duplicateFlags={duplicateFlags}
               />
             )}
+
+          {mappedIssue && user?.id && (
+            <WorkChecklistReviewCard
+              issueId={mappedIssue.id}
+              userId={user.id as Id<'users'>}
+              issueStatus={mappedIssue.status}
+            />
+          )}
 
           <View onLayout={(e) => setDuplicateYCoord(e.nativeEvent.layout.y)}>
             <DuplicateIssueCard
@@ -3889,11 +3910,32 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                             Assign Field Officer
                           </Text>
                         </View>
-                        <Text className="mb-5 text-[13px] text-slate-500 dark:text-slate-400">
+                        <Text className="mb-3 text-[13px] text-slate-500 dark:text-slate-400">
                           Issue is verified. Assign a field officer to begin work.
                         </Text>
+                        {issueChecklistData?.compliance &&
+                          !issueChecklistData.compliance.canAssignFieldOfficer && (
+                            <View className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/40 dark:bg-amber-950/30">
+                              <Text className="text-[12px] font-bold text-amber-800 dark:text-amber-300">
+                                Work Checklist Required: Approve the Work Checklist card above before
+                                assigning a Field Officer.
+                              </Text>
+                            </View>
+                          )}
                         <TouchableOpacity
-                          onPress={() => setShowAssignModal(true)}
+                          onPress={() => {
+                            if (
+                              issueChecklistData?.compliance &&
+                              !issueChecklistData.compliance.canAssignFieldOfficer
+                            ) {
+                              Alert.alert(
+                                'Work Checklist Required',
+                                'Review and approve the Work Checklist above before assigning a Field Officer.'
+                              );
+                              return;
+                            }
+                            setShowAssignModal(true);
+                          }}
                           activeOpacity={0.85}
                           style={styles.actionBtn}>
                           <LinearGradient
@@ -3922,6 +3964,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                         onRework={handleUORework}
                         visitHistory={issueVisitSummary?.visits}
                         visitCompliance={issueVisitCompliance}
+                        checklistData={issueChecklistData}
                       />
                     )}
 

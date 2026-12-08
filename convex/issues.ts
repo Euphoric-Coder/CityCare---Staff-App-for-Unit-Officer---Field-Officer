@@ -8,6 +8,7 @@ import { Redis } from '@upstash/redis';
 import { Ratelimit } from '@upstash/ratelimit';
 import { auditIssueAction } from 'lib/auditLogger';
 import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
+import { supersedeChecklistsForIssue } from './workChecklists';
 
 const CATEGORY_PREFIX = {
   road: 'RD',
@@ -414,6 +415,8 @@ export const withdrawIssue = mutation({
       performerRole: 'citizen',
     });
 
+    await supersedeChecklistsForIssue(ctx, args.issueId, 'Issue withdrawn by citizen');
+
     // Add timeline entry
     await ctx.db.insert('issueUpdates', {
       issueId: args.issueId,
@@ -514,6 +517,17 @@ export const reopenIssue = mutation({
       reason: 'Automatically cancelled: issue reopened.',
       performedByUserId: args.userId,
       performerRole: 'citizen',
+    });
+
+    await supersedeChecklistsForIssue(
+      ctx,
+      args.issueId,
+      'Issue reopened by citizen',
+      resolveIssueWorkCycle(issue)
+    );
+    await ctx.db.patch(args.issueId, {
+      activeChecklistId: undefined,
+      workChecklistPolicyApplied: true,
     });
 
     // Adds the Issue Update for reopening with reason and category details

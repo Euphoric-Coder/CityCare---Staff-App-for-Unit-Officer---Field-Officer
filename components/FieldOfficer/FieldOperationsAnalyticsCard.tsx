@@ -51,6 +51,11 @@ export const FieldOperationsAnalyticsCard = React.memo(function FieldOperationsA
     userId && enabled ? { userId, period, timezoneOffsetMinutes: tzOffset } : 'skip'
   );
 
+  const checklistAnalytics = useQuery(
+    api.siteVisitAnalytics.getChecklistAnalytics,
+    userId && enabled ? { userId, period } : 'skip'
+  );
+
   const weeklyMax = useMemo(() => {
     const items = data?.weeklyActivity ?? [];
     return Math.max(1, ...items.map((d: any) => Number(d?.visitsStarted || 0)));
@@ -232,6 +237,25 @@ export const FieldOperationsAnalyticsCard = React.memo(function FieldOperationsA
                 Approved Exceptions: {summary?.approvedExceptionVisits ?? 0}
               </Text>
             </View>
+
+            {checklistAnalytics && (
+              <View
+                style={[
+                  styles.statusPill,
+                  {
+                    backgroundColor: isDark ? '#132A2E' : '#F0FDFA',
+                    borderColor: isDark ? '#0F766E' : '#99F6E4',
+                  },
+                ]}>
+                <ShieldCheck size={12} color={isDark ? '#2DD4BF' : '#0D9488'} strokeWidth={2.5} />
+                <Text style={[styles.pillText, { color: isDark ? '#5EEAD4' : '#0F766E' }]}>
+                  Checklist QA:{' '}
+                  {checklistAnalytics.summary.mandatoryCompletionRate !== null
+                    ? `${checklistAnalytics.summary.mandatoryCompletionRate}%`
+                    : `${checklistAnalytics.summary.totalChecklists} active`}
+                </Text>
+              </View>
+            )}
 
             <View
               style={[

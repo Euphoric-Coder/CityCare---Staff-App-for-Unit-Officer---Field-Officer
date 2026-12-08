@@ -13,7 +13,7 @@ import {
   VISIT_PURPOSES,
   VISIT_PURPOSE_VALUES,
 } from '../lib/siteVisitConfig';
-import { resolveApprovedFieldOfficer, resolveApprovedUnitOfficer } from './fieldVisits';
+import { resolveApprovedFieldOfficer, resolveApprovedUnitOfficer, resolveAuthenticatedUser } from './fieldVisits';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_CUSTOM_RANGE_MS = 366 * DAY_MS;
@@ -2674,5 +2674,231 @@ export const getSiteVisitAnalyticsExportData = query({
       rowCount: rows.length,
       csvContent,
     };
+  },
+});
+
+export function aggregateChecklistAnalytics(params: {
+  checklists: any[];
+  issueMap: Map<string, any>;
+}) {
+  const nonSuperseded = params.checklists.filter((c: any) => c.status !== 'superseded');
+  const totalChecklists = nonSuperseded.length;
+
+  let draftCount = 0;
+  let approvedCount = 0;
+  let inProgressCount = 0;
+  let submittedCount = 0;
+  let verifiedCount = 0;
+  let reworkChecklistCount = 0;
+
+  let aiAssistedCount = 0;
+  let templateOnlyCount = 0;
+  let manualCount = 0;
+  let aiFallbackCount = 0;
+
+  let totalTasks = 0;
+  let mandatoryTasks = 0;
+  let completedMandatoryTasks = 0;
+  let blockedTasksCount = 0;
+  let naRequestedCount = 0;
+  let naApprovedCount = 0;
+  let postApprovalAmendmentCount = 0;
+
+  const blockedReasonMap = new Map<string, number>();
+  const categoryStats = new Map<
+    string,
+    { category: string; checklistCount: number; mandatory: number; completedMandatory: number; blocked: number }
+  >();
+
+  for (const c of nonSuperseded) {
+    if (c.status === 'draft') draftCount += 1;
+    else if (c.status === 'approved') approvedCount += 1;
+    else if (c.status === 'in_progress') inProgressCount += 1;
+    else if (c.status === 'submitted') submittedCount += 1;
+    else if (c.status === 'verified') verifiedCount += 1;
+    else if (c.status === 'rework_required') reworkChecklistCount += 1;
+
+    if (c.generationSource === 'ai_plus_template') aiAssistedCount += 1;
+    else if (c.generationSource === 'unit_officer_manual') manualCount += 1;
+    else templateOnlyCount += 1;
+
+    if (c.aiFallbackUsed) aiFallbackCount += 1;
+    if (Array.isArray(c.amendmentHistory)) {
+      postApprovalAmendmentCount += c.amendmentHistory.length;
+    }
+
+    const issue = params.issueMap.get(String(c.issueId));
+    const catKey = String(c.category ?? issue?.category ?? 'other');
+    const catEntry = categoryStats.get(catKey) ?? {
+      category: catKey,
+      checklistCount: 0,
+      mandatory: 0,
+      completedMandatory: 0,
+      blocked: 0,
+    };
+    catEntry.checklistCount += 1;
+
+    for (const item of c.items ?? []) {
+      totalTasks += 1;
+      const isNaApproved =
+        item.status === 'not_applicable' && item.notApplicableReviewStatus === 'approved';
+      const isCompleted = item.status === 'completed' || isNaApproved;
+
+      if (item.required) {
+        mandatoryTasks += 1;
+        catEntry.mandatory += 1;
+        if (isCompleted) {
+          completedMandatoryTasks += 1;
+          catEntry.completedMandatory += 1;
+        }
+      }
+      if (item.status === 'blocked') {
+        blockedTasksCount += 1;
+        catEntry.blocked += 1;
+        const code = String(item.blockedReasonCode || 'other');
+        blockedReasonMap.set(code, (blockedReasonMap.get(code) ?? 0) + 1);
+      }
+      if (item.status === 'not_applicable') {
+        naRequestedCount += 1;
+        if (isNaApproved) naApprovedCount += 1;
+      }
+    }
+    categoryStats.set(catKey, catEntry);
+  }
+
+  const aiAdoptionRate =
+    totalChecklists > 0 ? Math.round((aiAssistedCount / totalChecklists) * 100) : null;
+  const mandatoryCompletionRate =
+    mandatoryTasks > 0 ? Math.round((completedMandatoryTasks / mandatoryTasks) * 100) : null;
+
+  return {
+    summary: {
+      totalChecklists,
+      draftCount,
+      approvedCount,
+      inProgressCount,
+      submittedCount,
+      verifiedCount,
+      reworkChecklistCount,
+      aiAssistedCount,
+      templateOnlyCount,
+      manualCount,
+      aiFallbackCount,
+      aiAdoptionRate,
+      totalTasks,
+      mandatoryTasks,
+      completedMandatoryTasks,
+      mandatoryCompletionRate,
+      blockedTasksCount,
+      naRequestedCount,
+      naApprovedCount,
+      postApprovalAmendmentCount,
+    },
+    topBlockedReasons: Array.from(blockedReasonMap.entries())
+      .map(([code, count]) => ({ code, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6),
+    categoryBreakdown: Array.from(categoryStats.values())
+      .map((entry) => ({
+        category: entry.category,
+        checklistCount: entry.checklistCount,
+        mandatoryCompletionRate:
+          entry.mandatory > 0
+            ? Math.round((entry.completedMandatory / entry.mandatory) * 100)
+            : null,
+        blockedCount: entry.blocked,
+      }))
+      .sort((a, b) => b.checklistCount - a.checklistCount),
+  };
+}
+
+export const getChecklistAnalytics = query({
+  args: {
+    userId: v.id('users'),
+    city: v.optional(v.string()),
+    category: v.optional(v.string()),
+    period: v.optional(
+      v.union(v.literal('today'), v.literal('7d'), v.literal('30d'), v.literal('90d'), v.literal('all'))
+    ),
+  },
+  handler: async (ctx, args) => {
+    const user = await resolveAuthenticatedUser(ctx, args.userId);
+    const now = Date.now();
+    const window = resolveAnalyticsDateWindow({
+      period: args.period ?? '30d',
+      now,
+    });
+
+    let scopedIssues: any[] = [];
+    if (user.role === 'field_officer') {
+      await resolveApprovedFieldOfficer(ctx, args.userId);
+      scopedIssues = await ctx.db
+        .query('issues')
+        .withIndex('by_assigned_field_officer', (q: any) => q.eq('assignedFieldOfficer', user._id))
+        .collect();
+    } else if (user.role === 'unit_officer') {
+      const { officer } = await resolveApprovedUnitOfficer(ctx, args.userId);
+      const cityIssues = await ctx.db
+        .query('issues')
+        .withIndex('by_city', (q: any) => q.eq('city', officer.city))
+        .collect();
+      const deptKey = normalizeDepartmentKey(officer.department);
+      scopedIssues = cityIssues.filter(
+        (iss: any) =>
+          String(iss.assignedUnitOfficer) === String(officer.userId) ||
+          normalizeDepartmentKey(iss.department ?? iss.category) === deptKey
+      );
+    } else if (user.role === 'city_admin') {
+      const { city } = await resolveAuthenticatedCityAdmin(ctx, args.userId);
+      scopedIssues = await ctx.db
+        .query('issues')
+        .withIndex('by_city', (q: any) => q.eq('city', city))
+        .collect();
+    } else if (user.role === 'admin') {
+      scopedIssues =
+        args.city && args.city !== 'all'
+          ? await ctx.db
+              .query('issues')
+              .withIndex('by_city', (q: any) => q.eq('city', args.city))
+              .collect()
+          : await ctx.db.query('issues').collect();
+    } else {
+      throw new ConvexError('Unauthorized to view Work Checklist analytics.');
+    }
+
+    if (args.category && args.category !== 'all') {
+      scopedIssues = scopedIssues.filter(
+        (iss: any) => normalizeSlug(iss.category) === normalizeSlug(args.category)
+      );
+    }
+
+    const issueMap = new Map<string, any>(scopedIssues.map((i: any) => [String(i._id), i]));
+    let checklists: any[] = [];
+
+    if (scopedIssues.length <= 200) {
+      const perIssue = await Promise.all(
+        scopedIssues.map((iss: any) =>
+          ctx.db
+            .query('issueChecklists')
+            .withIndex('by_issue', (q: any) => q.eq('issueId', iss._id))
+            .collect()
+        )
+      );
+      checklists = perIssue.flat();
+    } else {
+      const allChecklists = await ctx.db.query('issueChecklists').collect();
+      checklists = allChecklists.filter((c: any) => issueMap.has(String(c.issueId)));
+    }
+
+    const filteredByWindow = window.isAllTime
+      ? checklists
+      : checklists.filter(
+          (c: any) => (c.createdAt ?? 0) >= window.start && (c.createdAt ?? 0) <= window.end
+        );
+
+    return aggregateChecklistAnalytics({
+      checklists: filteredByWindow,
+      issueMap,
+    });
   },
 });

@@ -23,24 +23,22 @@ import {
   CircleCheck as CheckCircle2,
   RotateCcw,
   X,
-  Image as ImageIcon,
   Upload,
   RefreshCw,
   CircleCheck as CheckCircle,
-  ChevronRight,
   Navigation,
   Sparkles,
   ShieldCheck,
   Info,
 } from 'lucide-react-native';
-import * as ExpoCamera from 'expo-camera';
-import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { BlurView } from 'expo-blur';
 import { useMutation } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import Animated, { FadeInDown } from 'react-native-reanimated';
+import IssueEvidencePickerModal from './IssueEvidencePickerModal';
+import FullScreenImagePreviewModal, { PreviewImageMeta } from './FullScreenImagePreviewModal';
 
 const REWORK_REASONS_MAP = [
   {
@@ -83,6 +81,8 @@ export interface ResolutionDraftData {
   afterPhotoUrls?: (string | null)[];
   beforeLocation?: Coords;
   afterLocation?: Coords;
+  beforeSource?: string;
+  afterSource?: string;
   notes?: string;
   updatedAt?: number;
 }
@@ -102,6 +102,8 @@ interface LocalResolutionDraft {
   afterUploadError?: string | null;
   beforeLocation?: Coords | null;
   afterLocation?: Coords | null;
+  beforeSource?: string | null;
+  afterSource?: string | null;
   notes?: string;
   updatedAt?: number;
 }
@@ -289,6 +291,12 @@ export default function WorkExecutionFlow({
   const [notes, setNotes] = useState('');
   const [capturingFor, setCapturingFor] = useState<'before' | 'after' | null>(null);
   const [showImagePicker, setShowImagePicker] = useState<'before' | 'after' | null>(null);
+  const [beforeSource, setBeforeSource] = useState<string | null>(null);
+  const [afterSource, setAfterSource] = useState<string | null>(null);
+  const [previewMeta, setPreviewMeta] = useState<{
+    role: 'before' | 'after';
+    meta: PreviewImageMeta;
+  } | null>(null);
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
 
@@ -300,6 +308,12 @@ export default function WorkExecutionFlow({
   const authorizeUploadMutation = useMutation(api.fieldOfficers.authorizeResolutionUpload);
   const retryUploadUrlMutation = useMutation(api.fieldOfficers.retryResolutionUploadUrl);
   const attachEvidenceMutation = useMutation(api.fieldOfficers.attachResolutionEvidence);
+  const selectExistingEvidenceMutation = useMutation(
+    api.fieldOfficers.selectExistingEvidenceForVerification
+  );
+  const removeDraftEvidenceMutation = useMutation(
+    api.fieldOfficers.removeVerificationDraftEvidence
+  );
   const saveDraftMutation = useMutation(api.fieldOfficers.saveResolutionDraft);
 
   const persistLocalDraft = useCallback(
@@ -370,6 +384,12 @@ export default function WorkExecutionFlow({
       const resolvedAfterLoc = existingDraft?.afterLocation ?? localDraft?.afterLocation ?? null;
       if (resolvedBeforeLoc) setBeforeLocation((prev) => prev ?? resolvedBeforeLoc);
       if (resolvedAfterLoc) setAfterLocation((prev) => prev ?? resolvedAfterLoc);
+      if (existingDraft?.beforeSource ?? localDraft?.beforeSource) {
+        setBeforeSource((prev) => prev ?? (existingDraft?.beforeSource ?? localDraft?.beforeSource ?? null));
+      }
+      if (existingDraft?.afterSource ?? localDraft?.afterSource) {
+        setAfterSource((prev) => prev ?? (existingDraft?.afterSource ?? localDraft?.afterSource ?? null));
+      }
 
       const serverNotes = existingDraft?.notes ?? '';
       const localNotes = localDraft?.notes ?? '';
@@ -467,10 +487,11 @@ export default function WorkExecutionFlow({
   const uploadBlobAndAttach = async (opts: {
     type: 'before' | 'after';
     imageUri: string;
+    source?: 'camera' | 'gallery';
     coords?: Coords | null;
     existingEvidenceId?: Id<'issueEvidence'> | null;
   }) => {
-    const { type, imageUri, coords, existingEvidenceId } = opts;
+    const { type, imageUri, source = 'camera', coords, existingEvidenceId } = opts;
     if (!userId) {
       throw new Error('Field Officer session unavailable.');
     }
@@ -494,15 +515,24 @@ export default function WorkExecutionFlow({
           userId,
           issueId: issueId as Id<'issues'>,
           evidenceType: type,
+          evidenceSource: source,
         });
         activeEvidenceId = authRes.evidenceId;
         uploadUrl = authRes.uploadUrl;
         if (type === 'before') {
           setBeforeEvidenceId(activeEvidenceId);
-          await persistLocalDraft({ beforeEvidenceId: String(activeEvidenceId) });
+          setBeforeSource(source);
+          await persistLocalDraft({
+            beforeEvidenceId: String(activeEvidenceId),
+            beforeSource: source,
+          });
         } else {
           setAfterEvidenceId(activeEvidenceId);
-          await persistLocalDraft({ afterEvidenceId: String(activeEvidenceId) });
+          setAfterSource(source);
+          await persistLocalDraft({
+            afterEvidenceId: String(activeEvidenceId),
+            afterSource: source,
+          });
         }
       }
 
@@ -619,28 +649,36 @@ export default function WorkExecutionFlow({
     setShowImagePicker(type);
   };
 
-  const handleImageCaptured = async (imageUri: string, type: 'before' | 'after') => {
+  const handleImageCaptured = async (
+    imageUri: string,
+    type: 'before' | 'after',
+    source: 'camera' | 'gallery' = 'camera'
+  ) => {
     if (type === 'before') {
       setBeforeImage(imageUri);
       setBeforeStorageId(null);
       setBeforeEvidenceId(null);
       setBeforeUploadError(null);
+      setBeforeSource(source);
       void persistLocalDraft({
         beforeLocalUri: imageUri,
         beforeStorageId: null,
         beforeEvidenceId: null,
         beforeUploadError: null,
+        beforeSource: source,
       });
     } else {
       setAfterImage(imageUri);
       setAfterStorageId(null);
       setAfterEvidenceId(null);
       setAfterUploadError(null);
+      setAfterSource(source);
       void persistLocalDraft({
         afterLocalUri: imageUri,
         afterStorageId: null,
         afterEvidenceId: null,
         afterUploadError: null,
+        afterSource: source,
       });
     }
     setShowImagePicker(null);
@@ -648,9 +686,64 @@ export default function WorkExecutionFlow({
     await uploadBlobAndAttach({
       type,
       imageUri,
+      source,
       coords,
       existingEvidenceId: null,
     });
+  };
+
+  const handleExistingSelected = async (
+    type: 'before' | 'after',
+    chosen: {
+      storageId: string;
+      imageUrl: string | null;
+      evidenceSource: string;
+    }
+  ) => {
+    if (!userId) return;
+    setUploadingFor(type);
+    try {
+      const coords = await captureLocationFor(type);
+      const res = await selectExistingEvidenceMutation({
+        userId,
+        issueId: issueId as Id<'issues'>,
+        role: type,
+        storageId: chosen.storageId as Id<'_storage'>,
+        coordinates: coords ?? undefined,
+      });
+
+      const resolvedUrl = res.url ?? chosen.imageUrl ?? null;
+      if (type === 'before') {
+        setBeforeImage(resolvedUrl);
+        setBeforeStorageId(res.storageId);
+        setBeforeUploadError(null);
+        setBeforeSource(res.evidenceSource);
+        await persistLocalDraft({
+          beforeLocalUri: resolvedUrl,
+          beforeStorageId: String(res.storageId),
+          beforeSource: res.evidenceSource,
+          beforeUploadError: null,
+        });
+      } else {
+        setAfterImage(resolvedUrl);
+        setAfterStorageId(res.storageId);
+        setAfterUploadError(null);
+        setAfterSource(res.evidenceSource);
+        await persistLocalDraft({
+          afterLocalUri: resolvedUrl,
+          afterStorageId: String(res.storageId),
+          afterSource: res.evidenceSource,
+          afterUploadError: null,
+        });
+      }
+    } catch (err: any) {
+      const msg = String(err?.data ?? err?.message ?? 'Failed to select existing evidence.')
+        .replace(/^ConvexError:\s*/i, '')
+        .trim();
+      Alert.alert('Cannot Select Evidence', msg);
+    } finally {
+      setUploadingFor(null);
+    }
   };
 
   const handleNotesChange = (text: string) => {
@@ -673,46 +766,6 @@ export default function WorkExecutionFlow({
         });
       }
     }, 650);
-  };
-
-  const handleOpenCamera = async (type: 'before' | 'after') => {
-    try {
-      const { status } = await ExpoCamera.Camera.requestCameraPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Camera permission is required to take photos');
-        return;
-      }
-      const result = await ImagePicker.launchCameraAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: false,
-        quality: 0.8,
-      });
-      if (!result.canceled && result.assets[0]) {
-        await handleImageCaptured(result.assets[0].uri, type);
-      }
-    } catch {
-      Alert.alert('Error', 'Failed to open camera. Please try again.');
-    }
-  };
-
-  const handleOpenGallery = async (type: 'before' | 'after') => {
-    try {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Gallery permission is required to select photos');
-        return;
-      }
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: false,
-        quality: 0.8,
-      });
-      if (!result.canceled && result.assets[0]) {
-        await handleImageCaptured(result.assets[0].uri, type);
-      }
-    } catch {
-      Alert.alert('Error', 'Failed to open gallery. Please try again.');
-    }
   };
 
   const wordCount = effectiveNotes
@@ -1054,7 +1107,21 @@ export default function WorkExecutionFlow({
           />
 
           {effectiveBeforeImage ? (
-            <View style={styles.imageWrap}>
+            <TouchableOpacity
+              activeOpacity={0.92}
+              onPress={() =>
+                setPreviewMeta({
+                  role: 'before',
+                  meta: {
+                    uri: effectiveBeforeImage,
+                    label: 'Before Evidence Photo',
+                    evidenceSource: beforeSource ?? (isRework && !isBeforeReplaced ? 'rework_carry_forward' : 'camera'),
+                    evidenceType: 'before',
+                    workCycle,
+                  },
+                })
+              }
+              style={styles.imageWrap}>
               <Image
                 source={{ uri: effectiveBeforeImage }}
                 style={styles.previewImage}
@@ -1070,7 +1137,7 @@ export default function WorkExecutionFlow({
                 activeOpacity={0.85}>
                 <RefreshCw size={13} color="#FFFFFF" strokeWidth={2.5} />
                 <Text className="ml-1 text-[12px] font-bold text-white">
-                  {isBeforeReplaced ? 'Retake' : 'Change Evidence'}
+                  {isBeforeReplaced ? 'Change' : 'Change Evidence'}
                 </Text>
               </TouchableOpacity>
               {uploadingFor === 'before' && (
@@ -1081,15 +1148,21 @@ export default function WorkExecutionFlow({
               )}
               {uploadingFor !== 'before' && isBeforeReplaced && beforeStorageId && (
                 <View className="absolute left-3 top-3 rounded-md bg-emerald-600 px-2 py-1">
-                  <Text className="text-[10px] font-black text-white">SYNCED</Text>
+                  <Text className="text-[10px] font-black text-white">
+                    {beforeSource === 'existing_checklist'
+                      ? 'REUSED · CHECKLIST'
+                      : beforeSource === 'rework_carry_forward'
+                      ? 'REUSED · PRIOR CYCLE'
+                      : 'SYNCED'}
+                  </Text>
                 </View>
               )}
               {!isBeforeReplaced && isRework && (
                 <View className="absolute left-3 top-3 rounded-md bg-emerald-500 px-2 py-1">
-                  <Text className="text-[10px] font-black text-white">PREVIOUS</Text>
+                  <Text className="text-[10px] font-black text-white">PREVIOUS SUBMISSION</Text>
                 </View>
               )}
-            </View>
+            </TouchableOpacity>
           ) : (
             <TouchableOpacity
               onPress={() => requestEvidencePicker('before')}
@@ -1099,10 +1172,10 @@ export default function WorkExecutionFlow({
                 <Camera size={24} color="#0EA5A4" strokeWidth={2.5} />
               </View>
               <Text className="text-[14px] font-extrabold text-teal-600 dark:text-teal-400">
-                Capture Before Photo
+                Add Before Photo
               </Text>
               <Text className="mt-1 text-[12px] font-medium text-slate-400 dark:text-slate-500">
-                Tap to use camera or gallery
+                Camera, gallery, or reuse existing issue evidence
               </Text>
             </TouchableOpacity>
           )}
@@ -1158,7 +1231,21 @@ export default function WorkExecutionFlow({
           />
 
           {effectiveAfterImage ? (
-            <View style={styles.imageWrap}>
+            <TouchableOpacity
+              activeOpacity={0.92}
+              onPress={() =>
+                setPreviewMeta({
+                  role: 'after',
+                  meta: {
+                    uri: effectiveAfterImage,
+                    label: 'After Evidence Photo',
+                    evidenceSource: afterSource ?? (isRework && !isAfterReplaced ? 'rework_carry_forward' : 'camera'),
+                    evidenceType: 'after',
+                    workCycle,
+                  },
+                })
+              }
+              style={styles.imageWrap}>
               <Image
                 source={{ uri: effectiveAfterImage }}
                 style={styles.previewImage}
@@ -1174,7 +1261,7 @@ export default function WorkExecutionFlow({
                 activeOpacity={0.85}>
                 <RefreshCw size={13} color="#FFFFFF" strokeWidth={2.5} />
                 <Text className="ml-1 text-[12px] font-bold text-white">
-                  {isAfterReplaced ? 'Retake' : 'Change Evidence'}
+                  {isAfterReplaced ? 'Change' : 'Change Evidence'}
                 </Text>
               </TouchableOpacity>
               {uploadingFor === 'after' && (
@@ -1185,21 +1272,27 @@ export default function WorkExecutionFlow({
               )}
               {uploadingFor !== 'after' && isAfterReplaced && afterStorageId && (
                 <View className="absolute left-3 top-3 rounded-md bg-emerald-600 px-2 py-1">
-                  <Text className="text-[10px] font-black text-white">SYNCED</Text>
+                  <Text className="text-[10px] font-black text-white">
+                    {afterSource === 'existing_checklist'
+                      ? 'REUSED · CHECKLIST'
+                      : afterSource === 'rework_carry_forward'
+                      ? 'REUSED · PRIOR CYCLE'
+                      : 'SYNCED'}
+                  </Text>
                 </View>
               )}
               {!isAfterReplaced && isRework && (
                 <View className="absolute left-3 top-3 rounded-md bg-emerald-500 px-2 py-1">
-                  <Text className="text-[10px] font-black text-white">PREVIOUS</Text>
+                  <Text className="text-[10px] font-black text-white">PREVIOUS SUBMISSION</Text>
                 </View>
               )}
-            </View>
+            </TouchableOpacity>
           ) : (
             <TouchableOpacity
               onPress={() =>
                 effectiveBeforeImage
                   ? requestEvidencePicker('after')
-                  : Alert.alert('Required', 'Capture the before image first')
+                  : Alert.alert('Required', 'Capture or select the before image first')
               }
               activeOpacity={effectiveBeforeImage ? 0.8 : 1}
               style={[styles.captureZone, !effectiveBeforeImage && styles.captureZoneDisabled]}>
@@ -1213,11 +1306,11 @@ export default function WorkExecutionFlow({
               </View>
               <Text
                 className={`text-[14px] font-extrabold ${effectiveBeforeImage ? 'text-teal-600 dark:text-teal-400' : 'text-slate-300 dark:text-slate-600'}`}>
-                Capture After Photo
+                Add After Photo
               </Text>
               <Text className="mt-1 text-[12px] font-medium text-slate-400 dark:text-slate-500">
                 {effectiveBeforeImage
-                  ? 'Tap to use camera or gallery'
+                  ? 'Camera, gallery, or reuse existing issue evidence'
                   : 'Complete before image first'}
               </Text>
             </TouchableOpacity>
@@ -1458,82 +1551,90 @@ export default function WorkExecutionFlow({
         </View>
       </View>
 
-      {/* ── Image Picker Modal ── */}
-      <Modal
+      {/* ── Unified Evidence Picker Modal ── */}
+      <IssueEvidencePickerModal
         visible={showImagePicker !== null}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowImagePicker(null)}>
-        <View className="flex-1 justify-end bg-black/50">
-          <View className="gap-3 rounded-t-3xl bg-white px-5 pb-10 pt-6 dark:bg-slate-900">
-            <View className="mb-2 flex-row items-center justify-between">
-              <View>
-                <Text className="text-[20px] font-extrabold text-slate-900 dark:text-slate-100">
-                  {showImagePicker === 'before' ? 'Before' : 'After'} Photo
-                </Text>
-                <Text className="mt-0.5 text-[13px] font-medium text-slate-400 dark:text-slate-500">
-                  Choose how to add your photo
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => setShowImagePicker(null)}
-                className="h-10 w-10 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800"
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                <X color="#64748B" size={18} strokeWidth={2.5} />
-              </TouchableOpacity>
-            </View>
+        title={showImagePicker === 'before' ? 'Before Work Photo' : 'After Work Photo'}
+        subtitle="Capture new evidence, pick from gallery, or reuse existing issue photos"
+        userId={userId}
+        issueId={issueId as Id<'issues'>}
+        targetUsage={showImagePicker === 'before' ? 'verification_before' : 'verification_after'}
+        contradictoryStorageIds={
+          showImagePicker === 'before'
+            ? afterStorageId
+              ? [String(afterStorageId)]
+              : []
+            : beforeStorageId
+            ? [String(beforeStorageId)]
+            : []
+        }
+        maxSelectable={1}
+        allowCaptionInput={false}
+        onClose={() => setShowImagePicker(null)}
+        onSelectCapturedImage={async (prepared) => {
+          const role = showImagePicker;
+          if (role) {
+            await handleImageCaptured(prepared.uri, role, prepared.source);
+          }
+        }}
+        onSelectExistingItems={async (chosen) => {
+          const role = showImagePicker;
+          if (role && chosen[0]) {
+            await handleExistingSelected(role, chosen[0]);
+          }
+        }}
+      />
 
-            <TouchableOpacity
-              onPress={() => {
-                if (showImagePicker) handleOpenCamera(showImagePicker);
-              }}
-              activeOpacity={0.82}
-              className="flex-row items-center gap-4 rounded-2xl border border-teal-100 bg-teal-50 p-4 dark:border-teal-800/50 dark:bg-teal-900/20">
-              <View className="h-14 w-14 items-center justify-center rounded-2xl bg-white shadow-sm dark:bg-slate-800">
-                <Camera color="#0EA5A4" size={26} strokeWidth={2.5} />
-              </View>
-              <View className="flex-1">
-                <Text className="text-[15px] font-extrabold text-slate-900 dark:text-slate-100">
-                  Take Photo
-                </Text>
-                <Text className="mt-0.5 text-[12px] font-medium text-slate-400 dark:text-slate-500">
-                  Use device camera
-                </Text>
-              </View>
-              <ChevronRight size={16} color="#CBD5E1" strokeWidth={2} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => {
-                if (showImagePicker) handleOpenGallery(showImagePicker);
-              }}
-              activeOpacity={0.82}
-              className="flex-row items-center gap-4 rounded-2xl border border-teal-100 bg-teal-50 p-4 dark:border-teal-800/50 dark:bg-teal-900/20">
-              <View className="h-14 w-14 items-center justify-center rounded-2xl bg-white shadow-sm dark:bg-slate-800">
-                <ImageIcon color="#0EA5A4" size={26} strokeWidth={2.5} />
-              </View>
-              <View className="flex-1">
-                <Text className="text-[15px] font-extrabold text-slate-900 dark:text-slate-100">
-                  Choose from Gallery
-                </Text>
-                <Text className="mt-0.5 text-[12px] font-medium text-slate-400 dark:text-slate-500">
-                  Select an existing photo
-                </Text>
-              </View>
-              <ChevronRight size={16} color="#CBD5E1" strokeWidth={2} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => setShowImagePicker(null)}
-              activeOpacity={0.8}
-              className="mt-1 h-14 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800">
-              <Text className="text-[15px] font-bold text-slate-600 dark:text-slate-300">
-                Cancel
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      {/* Full Screen Preview & Safe Verification Draft Removal */}
+      <FullScreenImagePreviewModal
+        visible={Boolean(previewMeta)}
+        image={previewMeta?.meta ?? null}
+        canEditCaption={false}
+        canRemove={Boolean(
+          previewMeta &&
+            ((previewMeta.role === 'before' && beforeImage) ||
+              (previewMeta.role === 'after' && afterImage))
+        )}
+        onClose={() => setPreviewMeta(null)}
+        onRemove={async () => {
+          if (!previewMeta) return;
+          const role = previewMeta.role;
+          if (userId) {
+            await removeDraftEvidenceMutation({
+              userId,
+              issueId: issueId as Id<'issues'>,
+              role,
+            }).catch(() => {});
+          }
+          if (role === 'before') {
+            setBeforeImage(null);
+            setBeforeStorageId(null);
+            setBeforeEvidenceId(null);
+            setBeforeUploadError(null);
+            setBeforeSource(null);
+            await persistLocalDraft({
+              beforeLocalUri: null,
+              beforeStorageId: null,
+              beforeEvidenceId: null,
+              beforeUploadError: null,
+              beforeSource: null,
+            });
+          } else {
+            setAfterImage(null);
+            setAfterStorageId(null);
+            setAfterEvidenceId(null);
+            setAfterUploadError(null);
+            setAfterSource(null);
+            await persistLocalDraft({
+              afterLocalUri: null,
+              afterStorageId: null,
+              afterEvidenceId: null,
+              afterUploadError: null,
+              afterSource: null,
+            });
+          }
+        }}
+      />
     </View>
   );
 }

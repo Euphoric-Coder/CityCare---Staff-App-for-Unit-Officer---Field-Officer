@@ -543,12 +543,19 @@ export const FieldOperationsAnalyticsSection = React.memo(function FieldOperatio
                 <Text style={{ fontSize: 10.5, color: mutedText, marginTop: 1 }}>
                   {checklistAnalytics.summary.totalChecklists} checklists ·{' '}
                   {checklistAnalytics.summary.aiAssistedCount} AI-assisted ·{' '}
-                  {checklistAnalytics.summary.blockedTasksCount} blocked items
+                  {checklistAnalytics.summary.blockedTasksCount} blocked ·{' '}
+                  {checklistAnalytics.summary.newUploadsCount ?? 0} uploads /{' '}
+                  {checklistAnalytics.summary.reusedEvidenceCount ?? 0} reused
                 </Text>
               </View>
-              <Text style={{ fontSize: 14, fontWeight: '900', color: '#0D9488' }}>
-                {formatRate(checklistAnalytics.summary.mandatoryCompletionRate)}
-              </Text>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={{ fontSize: 14, fontWeight: '900', color: '#0D9488' }}>
+                  {formatRate(checklistAnalytics.summary.mandatoryCompletionRate)}
+                </Text>
+                <Text style={{ fontSize: 10, fontWeight: '700', color: '#2563EB' }}>
+                  Evid: {formatRate(checklistAnalytics.summary.evidenceComplianceRate)}
+                </Text>
+              </View>
             </View>
           )}
 

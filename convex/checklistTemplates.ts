@@ -31,6 +31,8 @@ const templateItemArgValidator = v.object({
     v.literal('both'),
     v.literal('note')
   ),
+  minPhotos: v.optional(v.number()),
+  photoGuidance: v.optional(v.string()),
   order: v.optional(v.number()),
   source: v.optional(
     v.union(
@@ -99,6 +101,8 @@ function normalizeAndValidateTemplateItems(
     protected: boolean;
     startWorkGate?: boolean;
     evidenceRequirement: ChecklistEvidenceRequirement;
+    minPhotos?: number;
+    photoGuidance?: string;
     order?: number;
     source?: 'system_template' | 'city_template' | 'ai_suggested' | 'unit_officer_custom' | 'rework';
     rationale?: string;
@@ -150,6 +154,13 @@ function normalizeAndValidateTemplateItems(
         item.phase === 'pre_work' && item.startWorkGate && item.evidenceRequirement !== 'none'
           ? 'note'
           : item.evidenceRequirement,
+      minPhotos:
+        typeof item.minPhotos === 'number' && Number.isFinite(item.minPhotos)
+          ? Math.max(1, Math.min(WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM, Math.round(item.minPhotos)))
+          : undefined,
+      photoGuidance: item.photoGuidance
+        ? sanitizeItemText(item.photoGuidance, 140)
+        : undefined,
       order: idx + 1,
       source: scope === 'system' ? 'system_template' : 'city_template',
       rationale: item.rationale

@@ -1295,12 +1295,11 @@ export default function FieldIssueDetailScreen() {
             issueId={rawIssue._id}
             userId={user?.id as Id<'users'> | undefined}
             issueStatus={issue.status}
-            beforePhotoCount={rawIssue?.beforePhotos?.length ?? 0}
-            afterPhotoCount={rawIssue?.afterPhotos?.length ?? 0}
+            canAttachChecklistEvidence={Boolean(issueVisitCompliance?.actions.uploadEvidence.allowed)}
             onOpenEvidenceUpload={handleOpenWorkFlow}
             onRequireSiteVisit={() => {
               const dec = issueVisitCompliance?.actions.uploadEvidence;
-              if (dec) {
+              if (dec && !dec.allowed) {
                 setEnforcementState({
                   visible: true,
                   action: 'upload_evidence',
@@ -1308,8 +1307,9 @@ export default function FieldIssueDetailScreen() {
                 });
               } else {
                 siteVisitRef.current?.openCheckInModal({
-                  recommendedPurpose: 'start_work',
-                  contextMessage: 'Check in at the issue site to complete Work Checklist tasks.',
+                  recommendedPurpose: issue.status === 'rework_required' ? 'rework' : 'start_work',
+                  contextMessage:
+                    'Please check in at the issue location before attaching photographic evidence to this checklist item.',
                 });
               }
             }}

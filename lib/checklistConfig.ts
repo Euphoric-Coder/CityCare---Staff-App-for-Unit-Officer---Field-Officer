@@ -9,6 +9,28 @@ export type ChecklistItemSource =
 
 export type ChecklistEvidenceRequirement = 'none' | 'before_photo' | 'after_photo' | 'both' | 'note';
 
+export type EvidenceSourceType =
+  | 'camera'
+  | 'gallery'
+  | 'existing_verification'
+  | 'existing_checklist'
+  | 'rework_carry_forward';
+
+export type EvidenceClassType = 'before' | 'after' | 'checklist';
+
+export type ChecklistAttachmentMeta = {
+  attachmentId: string;
+  storageId: string;
+  evidenceType: EvidenceClassType;
+  evidenceSource: EvidenceSourceType;
+  visitId?: string;
+  caption?: string;
+  uploadedAt: number;
+  attachedAt: number;
+  reusedFromCycle?: number;
+  isReusedReference?: boolean;
+};
+
 export type ChecklistItemStatus = 'pending' | 'completed' | 'blocked' | 'not_applicable';
 
 export type ChecklistNotApplicableReviewStatus = 'not_required' | 'pending' | 'approved' | 'rejected';
@@ -40,6 +62,8 @@ export type ChecklistTemplateItemDef = {
   protected: boolean;
   startWorkGate?: boolean;
   evidenceRequirement: ChecklistEvidenceRequirement;
+  minPhotos?: number;
+  photoGuidance?: string;
   order: number;
   source?: ChecklistItemSource;
   rationale?: string;
@@ -54,6 +78,8 @@ export type IssueChecklistItemRecord = {
   protected: boolean;
   startWorkGate?: boolean;
   evidenceRequirement: ChecklistEvidenceRequirement;
+  minPhotos?: number;
+  photoGuidance?: string;
   source: ChecklistItemSource;
   aiConfidence?: number;
   aiRationale?: string;
@@ -72,6 +98,7 @@ export type IssueChecklistItemRecord = {
   linkedEvidenceStorageIds?: string[];
   linkedBeforeStorageIds?: string[];
   linkedAfterStorageIds?: string[];
+  attachments?: ChecklistAttachmentMeta[];
   addedPostApproval?: boolean;
   addedBy?: string;
   addedAt?: number;
@@ -94,6 +121,17 @@ export const WORK_CHECKLIST_POLICY = {
   REQUIRES_MANDATORY_COMPLETION_FOR_WORK_COMPLETED_CHECKOUT: true,
   REQUIRES_MANDATORY_COMPLETION_FOR_SUBMISSION: true,
   ALLOW_POST_APPROVAL_AMENDMENT: true,
+  DEFAULT_MAX_PHOTOS_PER_ITEM: 5,
+  MAX_EVIDENCE_CAPTION_LENGTH: 160,
+  MAX_EVIDENCE_FILE_SIZE_BYTES: 8 * 1024 * 1024,
+  ALLOWED_EVIDENCE_MIME_TYPES: [
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/heic',
+    'image/heif',
+  ] as readonly string[],
 } as const;
 
 export const CHECKLIST_PHASES: Array<{ value: ChecklistPhase; label: string; shortLabel: string }> = [
@@ -757,6 +795,14 @@ export function validateAndSanitizeAiSuggestedItems(rawItems: unknown[]): IssueC
       evidenceRequirement: normalizeEvidenceRequirement(
         typeof raw.evidenceRequirement === 'string' ? raw.evidenceRequirement : undefined
       ),
+      minPhotos:
+        typeof raw.minPhotos === 'number' && Number.isFinite(raw.minPhotos)
+          ? Math.max(1, Math.min(5, Math.round(raw.minPhotos)))
+          : undefined,
+      photoGuidance:
+        typeof raw.photoGuidance === 'string' && raw.photoGuidance.trim()
+          ? sanitizeItemText(raw.photoGuidance, 140)
+          : undefined,
       source: 'ai_suggested',
       aiConfidence,
       aiRationale: rationaleRaw
@@ -865,40 +911,57 @@ export function mergeSystemAndCityTemplateItems(params: {
 export function getItemEvidenceCounts(
   item: Pick<
     IssueChecklistItemRecord,
-    'linkedEvidenceStorageIds' | 'linkedBeforeStorageIds' | 'linkedAfterStorageIds'
+    'linkedEvidenceStorageIds' | 'linkedBeforeStorageIds' | 'linkedAfterStorageIds' | 'attachments'
   >,
   issueBeforeIds?: string[],
   issueAfterIds?: string[]
-): { beforeCount: number; afterCount: number; totalCount: number } {
+): { beforeCount: number; afterCount: number; checklistCount: number; totalCount: number } {
   const beforeSet = new Set(issueBeforeIds ?? []);
   const afterSet = new Set(issueAfterIds ?? []);
 
-  let beforeCount = Array.isArray(item.linkedBeforeStorageIds) ? item.linkedBeforeStorageIds.length : 0;
-  let afterCount = Array.isArray(item.linkedAfterStorageIds) ? item.linkedAfterStorageIds.length : 0;
-  const legacyLinked = Array.isArray(item.linkedEvidenceStorageIds) ? item.linkedEvidenceStorageIds : [];
-
-  for (const id of legacyLinked) {
-    if (beforeSet.has(id)) beforeCount += 1;
-    if (afterSet.has(id)) afterCount += 1;
-  }
-
-  const totalCount = new Set([
+  const beforeUnique = new Set<string>(item.linkedBeforeStorageIds ?? []);
+  const afterUnique = new Set<string>(item.linkedAfterStorageIds ?? []);
+  const checklistUnique = new Set<string>();
+  const allUnique = new Set<string>([
     ...(item.linkedEvidenceStorageIds ?? []),
     ...(item.linkedBeforeStorageIds ?? []),
     ...(item.linkedAfterStorageIds ?? []),
-  ]).size;
+  ]);
 
-  return { beforeCount, afterCount, totalCount };
+  if (Array.isArray(item.attachments)) {
+    for (const att of item.attachments) {
+      if (!att?.storageId) continue;
+      allUnique.add(att.storageId);
+      if (att.evidenceType === 'before') beforeUnique.add(att.storageId);
+      else if (att.evidenceType === 'after') afterUnique.add(att.storageId);
+      else checklistUnique.add(att.storageId);
+    }
+  }
+
+  for (const id of item.linkedEvidenceStorageIds ?? []) {
+    if (beforeSet.has(id)) beforeUnique.add(id);
+    if (afterSet.has(id)) afterUnique.add(id);
+    if (!beforeUnique.has(id) && !afterUnique.has(id)) checklistUnique.add(id);
+  }
+
+  return {
+    beforeCount: beforeUnique.size,
+    afterCount: afterUnique.size,
+    checklistCount: checklistUnique.size,
+    totalCount: allUnique.size,
+  };
 }
 
 export function doesItemHaveRequiredEvidence(
   item: Pick<
     IssueChecklistItemRecord,
     | 'evidenceRequirement'
+    | 'minPhotos'
     | 'completionNotes'
     | 'linkedEvidenceStorageIds'
     | 'linkedBeforeStorageIds'
     | 'linkedAfterStorageIds'
+    | 'attachments'
   >,
   issueBeforeIds?: string[],
   issueAfterIds?: string[]
@@ -908,21 +971,149 @@ export function doesItemHaveRequiredEvidence(
   if (req === 'note') {
     return (item.completionNotes ?? '').trim().length >= WORK_CHECKLIST_POLICY.MIN_REASON_LENGTH;
   }
+  const minPhotos = Math.max(1, Number(item.minPhotos ?? 1));
   const counts = getItemEvidenceCounts(item, issueBeforeIds, issueAfterIds);
   if (req === 'before_photo') {
-    return counts.beforeCount > 0 || (counts.totalCount > 0 && (issueBeforeIds?.length ?? 0) > 0);
+    return counts.beforeCount >= minPhotos || (counts.checklistCount > 0 && counts.totalCount >= minPhotos);
   }
   if (req === 'after_photo') {
-    return counts.afterCount > 0 || (counts.totalCount > 0 && (issueAfterIds?.length ?? 0) > 0);
+    return counts.afterCount >= minPhotos || (counts.checklistCount > 0 && counts.totalCount >= minPhotos);
   }
   if (req === 'both') {
-    return (
-      (counts.beforeCount > 0 || (issueBeforeIds?.length ?? 0) > 0) &&
-      (counts.afterCount > 0 || (issueAfterIds?.length ?? 0) > 0) &&
-      counts.totalCount > 0
-    );
+    return counts.beforeCount >= 1 && counts.afterCount >= 1 && counts.totalCount >= Math.max(2, minPhotos);
   }
   return true;
+}
+
+export function validateEvidenceReuseEligibility(params: {
+  targetIssueId: string;
+  targetWorkCycle: number;
+  isReworkCycle: boolean;
+  reworkReasons?: string[] | null;
+  targetUsage: 'checklist_item' | 'verification_before' | 'verification_after';
+  targetItemRequirement?: ChecklistEvidenceRequirement;
+  existingTargetStorageIds: string[];
+  contradictoryStorageIds?: string[];
+  maxPhotos?: number;
+  candidate: {
+    issueId: string;
+    workCycle: number;
+    storageId: string;
+    evidenceType: EvidenceClassType;
+    uploadStatus?: string;
+    isAttachedToSubmittedResolution?: boolean;
+  };
+}): { eligible: boolean; reason?: string; isHistoricalCarryForward?: boolean } {
+  const { candidate, targetIssueId, targetWorkCycle, isReworkCycle } = params;
+  const maxPhotos = params.maxPhotos ?? WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM;
+
+  if (String(candidate.issueId) !== String(targetIssueId)) {
+    return { eligible: false, reason: 'Photograph belongs to a different issue.' };
+  }
+  if (
+    candidate.uploadStatus &&
+    candidate.uploadStatus !== 'attached' &&
+    candidate.uploadStatus !== 'active' &&
+    candidate.uploadStatus !== 'superseded'
+  ) {
+    return { eligible: false, reason: 'Photograph upload is incomplete or revoked.' };
+  }
+  if (params.existingTargetStorageIds.includes(candidate.storageId)) {
+    return { eligible: false, reason: 'Already attached here.' };
+  }
+  if (params.existingTargetStorageIds.length >= maxPhotos) {
+    return { eligible: false, reason: `Maximum of ${maxPhotos} photographs reached.` };
+  }
+  if (params.contradictoryStorageIds?.includes(candidate.storageId)) {
+    return {
+      eligible: false,
+      reason: 'Cannot use the same photograph as both Before and After evidence.',
+    };
+  }
+
+  // Work cycle and rework carry-forward checks
+  const isPriorCycle = Number(candidate.workCycle ?? 1) < Number(targetWorkCycle ?? 1);
+  let isHistoricalCarryForward = false;
+
+  if (Number(candidate.workCycle ?? 1) > Number(targetWorkCycle ?? 1)) {
+    return { eligible: false, reason: 'Incompatible work cycle.' };
+  }
+
+  if (isPriorCycle) {
+    if (!isReworkCycle) {
+      return {
+        eligible: false,
+        reason: `From earlier Cycle #${candidate.workCycle}; new evidence required in Cycle #${targetWorkCycle}.`,
+      };
+    }
+
+    const reasonsLower = (params.reworkReasons ?? []).map((r) => r.toLowerCase());
+    const badLocation = reasonsLower.some((r) => r.includes('wrong location') || r.includes('location'));
+    const badPhotoOrWork = reasonsLower.some(
+      (r) =>
+        r.includes('photo') ||
+        r.includes('incomplete') ||
+        r.includes('wrong issue') ||
+        r.includes('quality')
+    );
+
+    if (params.targetUsage === 'checklist_item') {
+      return {
+        eligible: false,
+        reason: `Previous Cycle #${candidate.workCycle} photo cannot auto-satisfy rework Cycle #${targetWorkCycle} checklist items.`,
+      };
+    }
+
+    if (params.targetUsage === 'verification_before') {
+      if (badLocation) {
+        return {
+          eligible: false,
+          reason: 'Rework flagged Wrong Location; recapture verified Before evidence.',
+        };
+      }
+      if (candidate.evidenceType !== 'before') {
+        return {
+          eligible: false,
+          reason: 'Only previous Before evidence may be carried forward as Before evidence.',
+        };
+      }
+      isHistoricalCarryForward = true;
+    }
+
+    if (params.targetUsage === 'verification_after') {
+      if (badLocation || badPhotoOrWork) {
+        return {
+          eligible: false,
+          reason: 'Rework requires newly captured After evidence for corrected work.',
+        };
+      }
+      if (candidate.evidenceType !== 'after') {
+        return {
+          eligible: false,
+          reason: 'Only previous After evidence may be reused for After verification.',
+        };
+      }
+      isHistoricalCarryForward = true;
+    }
+  }
+
+  // Classification compatibility checks
+  if (params.targetUsage === 'verification_before' && candidate.evidenceType === 'after') {
+    return { eligible: false, reason: 'After-work photo cannot be used as Before evidence.' };
+  }
+  if (params.targetUsage === 'verification_after' && candidate.evidenceType === 'before') {
+    return { eligible: false, reason: 'Before-work photo cannot be used as After evidence.' };
+  }
+  if (params.targetUsage === 'checklist_item') {
+    if (params.targetItemRequirement === 'before_photo' && candidate.evidenceType === 'after') {
+      return { eligible: false, reason: 'Task requires Before-work evidence, not After-work photo.' };
+    }
+    if (params.targetItemRequirement === 'after_photo' && candidate.evidenceType === 'before') {
+      return { eligible: false, reason: 'Task requires After-work evidence, not Before-work photo.' };
+    }
+  }
+
+  return { eligible: true, isHistoricalCarryForward };
 }
 
 export type ChecklistComplianceReport = {

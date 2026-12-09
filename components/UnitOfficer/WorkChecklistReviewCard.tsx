@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Modal,
   ScrollView,
   Text,
@@ -15,6 +16,7 @@ import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -35,7 +37,11 @@ import {
   ChecklistPhase,
   IssueChecklistItemRecord,
   WORK_CHECKLIST_POLICY,
+  doesItemHaveRequiredEvidence,
 } from 'lib/checklistConfig';
+import FullScreenImagePreviewModal, {
+  PreviewImageMeta,
+} from 'components/FieldOfficer/FullScreenImagePreviewModal';
 
 interface WorkChecklistReviewCardProps {
   issueId: Id<'issues'>;
@@ -83,11 +89,13 @@ export default function WorkChecklistReviewCard({
   // N/A review modal state
   const [naDecisionTarget, setNaDecisionTarget] = useState<IssueChecklistItemRecord | null>(null);
   const [naReviewNote, setNaReviewNote] = useState('');
+  const [previewMeta, setPreviewMeta] = useState<PreviewImageMeta | null>(null);
 
   const data = useQuery(
     api.workChecklists.getIssueChecklist,
     userId ? { userId, issueId } : 'skip'
   );
+  const itemEvidenceMap: Record<string, any[]> = data?.itemEvidence ?? {};
 
   const generateAiChecklist = useAction(api.workChecklistAi.generateIssueChecklistWithGemini);
   const createFromTemplate = useMutation(api.workChecklists.createChecklistFromTemplate);
@@ -794,6 +802,74 @@ export default function WorkChecklistReviewCard({
                         </View>
                       )}
                     </View>
+
+                    {/* Checklist-Specific Evidence Thumbnails & Missing Evidence Indicator */}
+                    {(() => {
+                      const attachedList = itemEvidenceMap[item.itemId] ?? [];
+                      const requiresPhoto =
+                        item.evidenceRequirement === 'before_photo' ||
+                        item.evidenceRequirement === 'after_photo' ||
+                        item.evidenceRequirement === 'both';
+                      const satisfied = doesItemHaveRequiredEvidence(item);
+                      if (attachedList.length === 0 && !requiresPhoto) return null;
+                      return (
+                        <View style={{ marginTop: 4, gap: 6 }}>
+                          {requiresPhoto && !satisfied && isApprovedOrActive && (
+                            <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#D97706' }}>
+                              Missing required checklist photographic evidence
+                            </Text>
+                          )}
+                          {attachedList.length > 0 && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                              {attachedList.map((att: any) => (
+                                <TouchableOpacity
+                                  key={String(att._id)}
+                                  activeOpacity={0.85}
+                                  onPress={() =>
+                                    att.imageUrl &&
+                                    setPreviewMeta({
+                                      uri: att.imageUrl,
+                                      label: item.title,
+                                      evidenceSource: att.evidenceSource,
+                                      evidenceType: att.evidenceType,
+                                      uploadedAt: att.uploadedAt,
+                                      visitPurpose: att.visitPurpose,
+                                      checklistItemTitle: item.title,
+                                      caption: att.caption,
+                                      workCycle: att.workCycle,
+                                    })
+                                  }
+                                  style={{
+                                    width: 48,
+                                    height: 48,
+                                    borderRadius: 9,
+                                    overflow: 'hidden',
+                                    borderWidth: 1,
+                                    borderColor: isDark ? '#334155' : '#CBD5E1',
+                                  }}>
+                                  {att.imageUrl ? (
+                                    <Image
+                                      source={{ uri: att.imageUrl }}
+                                      style={{ width: '100%', height: '100%' }}
+                                      resizeMode="cover"
+                                    />
+                                  ) : (
+                                    <View
+                                      style={{
+                                        flex: 1,
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                      }}>
+                                      <Camera size={14} color="#64748B" />
+                                    </View>
+                                  )}
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+                          )}
+                        </View>
+                      );
+                    })()}
                   </View>
                 );
               })}
@@ -1157,6 +1233,14 @@ export default function WorkChecklistReviewCard({
           </View>
         </View>
       </Modal>
+
+      <FullScreenImagePreviewModal
+        visible={Boolean(previewMeta)}
+        image={previewMeta}
+        canEditCaption={false}
+        canRemove={false}
+        onClose={() => setPreviewMeta(null)}
+      />
     </View>
   );
 }

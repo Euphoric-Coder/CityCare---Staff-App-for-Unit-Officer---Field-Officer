@@ -569,10 +569,24 @@ test('Full end-to-end V2.3 workflow: draft, protected guard, UO approval gate, F
   });
   await db.patch(issueId, { afterPhotos: ['storage_after_1'] });
 
-  // Complete remaining mandatory checklist items
+  // Complete remaining mandatory checklist items — explicitly attach checklist evidence first!
   const latestState = await db.get(approved._id);
   for (const item of latestState.items) {
     if (item.required && item.status !== 'completed') {
+      if (
+        item.evidenceRequirement === 'before_photo' ||
+        item.evidenceRequirement === 'after_photo' ||
+        item.evidenceRequirement === 'both'
+      ) {
+        const sidToLink =
+          item.evidenceRequirement === 'before_photo' ? 'storage_before_1' : 'storage_after_1';
+        await handlerOf(workChecklists.linkExistingEvidenceToChecklistItem)(makeCtx(db), {
+          userId: 'user_fo_1',
+          checklistId: approved._id,
+          itemId: item.itemId,
+          storageIds: [sidToLink],
+        });
+      }
       await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
         userId: 'user_fo_1',
         checklistId: approved._id,
@@ -656,4 +670,341 @@ test('Legacy active issues without V2.3 policy flag or checklist remain non-bloc
   assert.equal(compliance.canUploadEvidence, true);
   assert.equal(compliance.canCompleteWorkCheckout, true);
   assert.equal(compliance.canSubmitResolution, true);
+});
+
+test('V2.3.1 Dedicated checklist evidence: GPS gate, separate storage ref, completion enforcement, removal recalculation, & unified verification reuse', async () => {
+  const db = new InMemoryChecklistDb();
+  seedCoreActors(db);
+
+  const issueId = db.seed('issues', 'iss_ev1', {
+    issueCode: 'RD-2026-231',
+    title: 'Collapsed storm grate on Elm St',
+    description: 'Grate sinking near crosswalk.',
+    category: 'road',
+    department: 'road',
+    city: 'AlphaCity',
+    priority: 'medium',
+    status: 'verified',
+    reportedBy: 'user_citizen',
+    assignedUnitOfficer: 'user_uo_1',
+    assignedFieldOfficer: null,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    workCycle: 1,
+    reopenCount: 0,
+    isReopened: false,
+    beforePhotos: [],
+    afterPhotos: [],
+  });
+
+  const unrelatedIssueId = db.seed('issues', 'iss_other', {
+    issueCode: 'RD-2026-999',
+    title: 'Unrelated pothole',
+    category: 'road',
+    city: 'AlphaCity',
+    status: 'in_progress',
+    assignedFieldOfficer: 'user_fo_2',
+    workCycle: 1,
+  });
+  db.seed('_storage', 'foreign_storage_1', { contentType: 'image/jpeg', size: 15000 });
+  db.seed('issueEvidence', 'foreign_ev_1', {
+    issueId: unrelatedIssueId,
+    visitId: 'v_foreign',
+    fieldOfficerId: 'fo_2',
+    fieldOfficerUserId: 'user_fo_2',
+    workCycle: 1,
+    evidenceType: 'before',
+    storageId: 'foreign_storage_1',
+    uploadStatus: 'attached',
+    authorizedAt: Date.now(),
+    expiresAt: Date.now() + 60000,
+    retryCount: 0,
+  });
+
+  const draft = await handlerOf(workChecklists.createChecklistFromTemplate)(makeCtx(db), {
+    userId: 'user_uo_1',
+    issueId,
+  });
+  const approved = await handlerOf(workChecklists.approveIssueChecklist)(makeCtx(db), {
+    userId: 'user_uo_1',
+    checklistId: draft._id,
+  });
+  await handlerOf(unitOfficers.assignIssueToFieldOfficer)(makeCtx(db), {
+    issueId,
+    fieldOfficerId: 'fo_1',
+    assignedBy: 'user_uo_1',
+    issueTitle: 'Collapsed storm grate on Elm St',
+    issueCode: 'RD-2026-231',
+    isReassign: false,
+  });
+
+  const beforeItem = approved.items.find((i: any) => i.evidenceRequirement === 'before_photo');
+  const afterItems = approved.items.filter((i: any) => i.evidenceRequirement === 'after_photo');
+  assert.ok(beforeItem && afterItems.length >= 1);
+
+  // 1. Attempting upload without check-in fails cleanly with Site Check-In Required
+  await assert.rejects(
+    handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: beforeItem.itemId,
+      evidenceSource: 'camera',
+    }),
+    /Site Check-In Required/
+  );
+
+  // Check in with incompatible preliminary purpose before starting work -> rejected
+  const checkIn = await handlerOf(fieldVisits.checkInToIssue)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    accuracy: 10,
+    visitPurpose: 'site_inspection',
+  });
+  await assert.rejects(
+    handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: beforeItem.itemId,
+      evidenceSource: 'gallery',
+    }),
+    /Resolution evidence upload|work-related site visit|purpose/i
+  );
+
+  // Change purpose -> start_work & complete pre-work gate & startWork
+  await handlerOf(fieldVisits.changeVisitPurpose)(makeCtx(db), {
+    userId: 'user_fo_1',
+    visitId: checkIn.visitId,
+    newPurpose: 'start_work',
+    reason: 'Ready to repair storm grate on site',
+  });
+  const preGate = approved.items.find((i: any) => i.phase === 'pre_work' && i.startWorkGate);
+  if (preGate) {
+    await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: preGate.itemId,
+      status: 'completed',
+      completionNotes: 'Cones placed safely.',
+    });
+  }
+  await handlerOf(fieldOfficers.startWork)(makeCtx(db), {
+    issueId,
+    userId: 'user_fo_1',
+  });
+
+  // Switch to incompatible preliminary purpose while in_progress -> blocked by purpose guard
+  await handlerOf(fieldVisits.changeVisitPurpose)(makeCtx(db), {
+    userId: 'user_fo_1',
+    visitId: checkIn.visitId,
+    newPurpose: 'follow_up_inspection',
+    reason: 'Briefly checking adjacent drain grating first',
+  });
+  await assert.rejects(
+    handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: beforeItem.itemId,
+      evidenceSource: 'gallery',
+    }),
+    /purpose/i
+  );
+  await handlerOf(fieldVisits.changeVisitPurpose)(makeCtx(db), {
+    userId: 'user_fo_1',
+    visitId: checkIn.visitId,
+    newPurpose: 'continue_work',
+    reason: 'Resuming storm grate repair with active work purpose',
+  });
+
+  // 2. Completing photo item BEFORE attaching evidence fails
+  await assert.rejects(
+    handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: beforeItem.itemId,
+      status: 'completed',
+    }),
+    /Photographic evidence is required/
+  );
+
+  // 3. Upload dedicated checklist photo (camera) -> does NOT auto-become verification photo & does NOT auto-complete item!
+  const authChkBefore = await handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: beforeItem.itemId,
+    evidenceSource: 'camera',
+    caption: 'Broken grate edge',
+  });
+  db.seed('_storage', 'chk_before_storage_1', { contentType: 'image/jpeg', size: 22000 });
+  await handlerOf(workChecklists.attachChecklistUploadedEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: beforeItem.itemId,
+    evidenceId: authChkBefore.evidenceId,
+    storageId: 'chk_before_storage_1',
+  });
+  const issueAfterUpload = await db.get(issueId);
+  assert.equal((issueAfterUpload.beforePhotos ?? []).length, 0);
+  assert.equal((issueAfterUpload.verificationDraft?.beforePhotos ?? []).length, 0);
+  const chkAfterUpload = await db.get(approved._id);
+  assert.equal(
+    chkAfterUpload.items.find((i: any) => i.itemId === beforeItem.itemId).status,
+    'pending'
+  );
+
+  // Reject cross-issue linking and duplicate attachment
+  await assert.rejects(
+    handlerOf(workChecklists.linkExistingEvidenceToChecklistItem)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: beforeItem.itemId,
+      storageIds: ['foreign_storage_1'],
+    }),
+    /does not belong to this issue/
+  );
+  await assert.rejects(
+    handlerOf(workChecklists.linkExistingEvidenceToChecklistItem)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: beforeItem.itemId,
+      storageIds: ['chk_before_storage_1'],
+    }),
+    /Already attached here/
+  );
+
+  // Explicitly mark beforeItem completed
+  await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: beforeItem.itemId,
+    status: 'completed',
+  });
+
+  // Upload gallery photo for afterItem
+  const authChkAfter = await handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItems[0].itemId,
+    evidenceSource: 'gallery',
+  });
+  db.seed('_storage', 'chk_after_storage_1', { contentType: 'image/png', size: 18000 });
+  await handlerOf(workChecklists.attachChecklistUploadedEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItems[0].itemId,
+    evidenceId: authChkAfter.evidenceId,
+    storageId: 'chk_after_storage_1',
+  });
+
+  // Link chk_after_storage_1 to second afterItem WITHOUT duplicating storage
+  if (afterItems.length > 1) {
+    await handlerOf(workChecklists.linkExistingEvidenceToChecklistItem)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: afterItems[1].itemId,
+      storageIds: ['chk_after_storage_1'],
+    });
+  }
+  for (const ai of afterItems) {
+    await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: ai.itemId,
+      status: 'completed',
+    });
+  }
+
+  // 4. Removing mandatory photo recalculates item back to pending while preserving other links!
+  const removalRes = await handlerOf(workChecklists.removeChecklistItemEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItems[0].itemId,
+    storageId: 'chk_after_storage_1',
+  });
+  assert.equal(removalRes.statusRecalculated, true);
+  assert.equal(
+    removalRes.checklist.items.find((i: any) => i.itemId === afterItems[0].itemId).status,
+    'pending'
+  );
+  if (afterItems.length > 1) {
+    assert.equal(removalRes.preservedSharedStorage, true);
+  }
+
+  // Re-link and complete again
+  await handlerOf(workChecklists.linkExistingEvidenceToChecklistItem)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItems[0].itemId,
+    storageIds: ['chk_after_storage_1'],
+  });
+  await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItems[0].itemId,
+    status: 'completed',
+  });
+
+  // 5. Unified Field Verification reuse without duplicate uploads + contradictory classification guard
+  const selBefore = await handlerOf(fieldOfficers.selectExistingEvidenceForVerification)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    role: 'before',
+    storageId: 'chk_before_storage_1',
+  });
+  assert.equal(selBefore.evidenceSource, 'existing_checklist');
+
+  await assert.rejects(
+    handlerOf(fieldOfficers.selectExistingEvidenceForVerification)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'after',
+      storageId: 'chk_before_storage_1',
+    }),
+    /Before and After|Before-work photo/i
+  );
+
+  const selAfter = await handlerOf(fieldOfficers.selectExistingEvidenceForVerification)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    role: 'after',
+    storageId: 'chk_after_storage_1',
+  });
+  assert.equal(selAfter.evidenceSource, 'existing_checklist');
+
+  // Check out & submit using unified reused checklist photos!
+  await handlerOf(fieldVisits.checkOutFromIssue)(makeCtx(db), {
+    userId: 'user_fo_1',
+    visitId: checkIn.visitId,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    accuracy: 10,
+    visitOutcome: 'work_completed',
+    checkOutNotes: 'All checklist and verification evidence complete.',
+  });
+
+  await handlerOf(fieldOfficers.submitFieldOfficerWork)(makeCtx(db), {
+    issueId,
+    userId: 'user_fo_1',
+    fieldOfficerId: 'user_fo_1',
+    beforePhotos: ['chk_before_storage_1'],
+    afterPhotos: ['chk_after_storage_1'],
+    beforeLocation: { latitude: 22.5726, longitude: 88.3639 },
+    afterLocation: { latitude: 22.5726, longitude: 88.3639 },
+    notes: 'Reused verified checklist photos without duplicating Convex storage files.',
+  });
+
+  const submittedIssue = await db.get(issueId);
+  assert.equal(submittedIssue.status, 'pending_uo_verification');
+  assert.equal(submittedIssue.verificationEvidenceProvenance.length, 2);
+  assert.equal(submittedIssue.verificationEvidenceProvenance[0].evidenceSource, 'existing_checklist');
+
+  // 6. Evidence QA analytics reflect new uploads + reused references cleanly
+  const qaStats = await handlerOf(siteVisitAnalytics.getChecklistAnalytics)(makeCtx(db), {
+    userId: 'user_admin',
+    period: '30d',
+  });
+  assert.equal(qaStats.summary.newUploadsCount, 1);
+  assert.ok(qaStats.summary.reusedEvidenceCount >= 2);
+  assert.equal(qaStats.summary.evidenceComplianceRate, 100);
 });

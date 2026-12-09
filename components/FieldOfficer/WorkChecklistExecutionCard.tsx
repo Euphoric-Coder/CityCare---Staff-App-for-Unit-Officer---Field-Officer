@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Modal,
   ScrollView,
   Text,
@@ -10,6 +11,7 @@ import {
   View,
   useColorScheme,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
@@ -22,6 +24,8 @@ import {
   Circle,
   ClipboardList,
   Lock,
+  Plus,
+  RefreshCw,
   ShieldAlert,
   X,
 } from 'lucide-react-native';
@@ -32,14 +36,27 @@ import {
   ChecklistPhase,
   IssueChecklistItemRecord,
   WORK_CHECKLIST_POLICY,
+  doesItemHaveRequiredEvidence,
 } from 'lib/checklistConfig';
+import { PreparedEvidenceImage } from 'lib/evidenceMedia';
+import IssueEvidencePickerModal, { SelectedExistingLibraryItem } from './IssueEvidencePickerModal';
+import FullScreenImagePreviewModal, { PreviewImageMeta } from './FullScreenImagePreviewModal';
+
+interface PendingItemUpload {
+  itemId: string;
+  localUri: string;
+  mimeType: string;
+  source: 'camera' | 'gallery';
+  evidenceId?: Id<'issueEvidence'>;
+  caption?: string;
+  error?: string;
+}
 
 interface WorkChecklistExecutionCardProps {
   issueId: Id<'issues'>;
   userId?: Id<'users'>;
   issueStatus?: string;
-  beforePhotoCount?: number;
-  afterPhotoCount?: number;
+  canAttachChecklistEvidence?: boolean;
   onOpenEvidenceUpload?: () => void;
   onRequireSiteVisit?: (reasonMessage: string) => void;
 }
@@ -48,8 +65,7 @@ export default function WorkChecklistExecutionCard({
   issueId,
   userId,
   issueStatus,
-  beforePhotoCount = 0,
-  afterPhotoCount = 0,
+  canAttachChecklistEvidence = true,
   onOpenEvidenceUpload,
   onRequireSiteVisit,
 }: WorkChecklistExecutionCardProps) {
@@ -63,14 +79,67 @@ export default function WorkChecklistExecutionCard({
   const [reasonText, setReasonText] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
+  // Per-item evidence picker, upload queue & fullscreen preview
+  const [pickerItem, setPickerItem] = useState<IssueChecklistItemRecord | null>(null);
+  const [uploadingItemIds, setUploadingItemIds] = useState<Record<string, boolean>>({});
+  const [pendingUploads, setPendingUploads] = useState<Record<string, PendingItemUpload>>({});
+  const [previewTarget, setPreviewTarget] = useState<{
+    meta: PreviewImageMeta;
+    itemId: string;
+    storageId: string;
+  } | null>(null);
+
   const data = useQuery(
     api.workChecklists.getIssueChecklist,
     userId ? { userId, issueId } : 'skip'
   );
   const updateItemProgress = useMutation(api.workChecklists.updateChecklistItemProgress);
+  const authorizeChecklistUpload = useMutation(
+    api.workChecklists.authorizeChecklistEvidenceUpload
+  );
+  const retryChecklistUploadUrl = useMutation(api.workChecklists.retryChecklistEvidenceUploadUrl);
+  const attachChecklistUploaded = useMutation(api.workChecklists.attachChecklistUploadedEvidence);
+  const linkExistingToChecklist = useMutation(
+    api.workChecklists.linkExistingEvidenceToChecklistItem
+  );
+  const removeChecklistEvidence = useMutation(api.workChecklists.removeChecklistItemEvidence);
+  const updateChecklistCaption = useMutation(api.workChecklists.updateChecklistItemEvidenceCaption);
 
   const checklist = data?.checklist;
   const compliance = data?.compliance;
+  const itemEvidenceMap: Record<string, any[]> = data?.itemEvidence ?? {};
+  const maxPhotosPerItem = data?.maxPhotosPerItem ?? WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM;
+
+  const pendingStorageKey = checklist?._id ? `checklist_pending_uploads_${checklist._id}` : null;
+
+  useEffect(() => {
+    if (!pendingStorageKey) return;
+    let active = true;
+    AsyncStorage.getItem(pendingStorageKey)
+      .then((raw) => {
+        if (active && raw) {
+          try {
+            setPendingUploads(JSON.parse(raw));
+          } catch {
+            // ignore corrupted storage
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [pendingStorageKey]);
+
+  const persistPendingUploads = async (next: Record<string, PendingItemUpload>) => {
+    setPendingUploads(next);
+    if (!pendingStorageKey) return;
+    try {
+      await AsyncStorage.setItem(pendingStorageKey, JSON.stringify(next));
+    } catch {
+      // best effort local recovery cache
+    }
+  };
 
   const filteredItems = useMemo(() => {
     const all: IssueChecklistItemRecord[] = checklist?.items ?? [];
@@ -89,10 +158,24 @@ export default function WorkChecklistExecutionCard({
     return null;
   }
 
-  // Legacy pre-V2.3 issue with no checklist: keep card subtle and non-blocking
   if (!checklist && compliance?.legacyBypass) {
     return null;
   }
+
+  const promptCheckInRequired = (message?: string) => {
+    const cleanMsg =
+      message ||
+      'Please check in at the issue location before attaching photographic evidence to this checklist item.';
+    Alert.alert('Site Check-In Required', cleanMsg, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Check In Now',
+        onPress: () => {
+          onRequireSiteVisit?.(cleanMsg);
+        },
+      },
+    ]);
+  };
 
   const openItemSheet = (item: IssueChecklistItemRecord) => {
     if (isReadOnly) return;
@@ -101,6 +184,158 @@ export default function WorkChecklistExecutionCard({
     setNoteInput(item.completionNotes ?? '');
     setReasonCode(CHECKLIST_BLOCKED_REASON_CODES[0].value);
     setReasonText('');
+  };
+
+  const handleOpenEvidencePickerForItem = (item: IssueChecklistItemRecord) => {
+    if (isReadOnly) return;
+    if (!canAttachChecklistEvidence && item.phase !== 'pre_work') {
+      promptCheckInRequired();
+      return;
+    }
+    if (!canAttachChecklistEvidence && item.phase === 'pre_work' && !item.startWorkGate) {
+      promptCheckInRequired();
+      return;
+    }
+    const existingCount = (itemEvidenceMap[item.itemId] ?? []).length;
+    if (existingCount >= maxPhotosPerItem) {
+      Alert.alert(
+        'Attachment Limit Reached',
+        `Maximum of ${maxPhotosPerItem} photographs allowed per checklist item.`
+      );
+      return;
+    }
+    setPickerItem(item);
+  };
+
+  const performUploadForItem = async (
+    item: IssueChecklistItemRecord,
+    prepared: PreparedEvidenceImage,
+    caption?: string,
+    existingPending?: PendingItemUpload
+  ) => {
+    if (!userId || !checklist) return;
+
+    const itemId = item.itemId;
+    setUploadingItemIds((prev) => ({ ...prev, [itemId]: true }));
+
+    const nextPendingState = {
+      ...pendingUploads,
+      [itemId]: {
+        itemId,
+        localUri: prepared.uri,
+        mimeType: prepared.mimeType,
+        source: prepared.source,
+        evidenceId: existingPending?.evidenceId,
+        caption,
+        error: undefined,
+      },
+    };
+    await persistPendingUploads(nextPendingState);
+
+    try {
+      let activeEvidenceId = existingPending?.evidenceId;
+      let uploadUrl: string;
+
+      if (activeEvidenceId) {
+        const retryRes = await retryChecklistUploadUrl({
+          userId,
+          evidenceId: activeEvidenceId,
+        });
+        uploadUrl = retryRes.uploadUrl;
+      } else {
+        const authRes = await authorizeChecklistUpload({
+          userId,
+          checklistId: checklist._id,
+          itemId,
+          evidenceSource: prepared.source,
+          caption,
+        });
+        activeEvidenceId = authRes.evidenceId;
+        uploadUrl = authRes.uploadUrl;
+        await persistPendingUploads({
+          ...nextPendingState,
+          [itemId]: { ...nextPendingState[itemId], evidenceId: activeEvidenceId },
+        });
+      }
+
+      const fileRes = await fetch(prepared.uri);
+      const blob = await fileRes.blob();
+      const uploadRes = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': blob.type || prepared.mimeType || 'image/jpeg' },
+        body: blob,
+      });
+
+      if (!uploadRes.ok) {
+        throw new Error(`Upload failed (${uploadRes.status}). Tap Retry Upload.`);
+      }
+
+      const uploadedJson = await uploadRes.json();
+      const storageId = uploadedJson?.storageId as Id<'_storage'> | undefined;
+      if (!storageId) {
+        throw new Error('Upload succeeded without returning a storage ID.');
+      }
+
+      await attachChecklistUploaded({
+        userId,
+        checklistId: checklist._id,
+        itemId,
+        evidenceId: activeEvidenceId!,
+        storageId,
+        caption,
+        contentType: blob.type || prepared.mimeType || 'image/jpeg',
+        fileSizeBytes: blob.size,
+      });
+
+      const cleared = { ...pendingUploads };
+      delete cleared[itemId];
+      await persistPendingUploads(cleared);
+    } catch (err: any) {
+      const msg = String(err?.data ?? err?.message ?? 'Upload failed.')
+        .replace(/^ConvexError:\s*/i, '')
+        .trim();
+
+      if (msg.toLowerCase().includes('check in') || msg.toLowerCase().includes('work visit')) {
+        const cleared = { ...pendingUploads };
+        delete cleared[itemId];
+        await persistPendingUploads(cleared);
+        promptCheckInRequired(msg);
+      } else {
+        await persistPendingUploads({
+          ...pendingUploads,
+          [itemId]: {
+            ...(pendingUploads[itemId] ?? nextPendingState[itemId]),
+            error: msg,
+          },
+        });
+      }
+    } finally {
+      setUploadingItemIds((prev) => ({ ...prev, [itemId]: false }));
+    }
+  };
+
+  const handleLinkExistingForItem = async (
+    item: IssueChecklistItemRecord,
+    selected: SelectedExistingLibraryItem[]
+  ) => {
+    if (!userId || !checklist || selected.length === 0) return;
+    try {
+      await linkExistingToChecklist({
+        userId,
+        checklistId: checklist._id,
+        itemId: item.itemId,
+        storageIds: selected.map((s) => s.storageId),
+      });
+    } catch (err: any) {
+      const msg = String(err?.data ?? err?.message ?? 'Failed to link photo.')
+        .replace(/^ConvexError:\s*/i, '')
+        .trim();
+      if (msg.toLowerCase().includes('check in') || msg.toLowerCase().includes('work visit')) {
+        promptCheckInRequired(msg);
+      } else {
+        Alert.alert('Cannot Link Evidence', msg);
+      }
+    }
   };
 
   const handleSubmitAction = async () => {
@@ -162,23 +397,15 @@ export default function WorkChecklistExecutionCard({
         msg.toLowerCase().includes('location exception')
       ) {
         setSelectedItem(null);
-        if (onRequireSiteVisit) {
-          onRequireSiteVisit(msg);
-        } else {
-          Alert.alert('Site Visit Required', msg);
-        }
-      } else if (
-        msg.toLowerCase().includes('photo') &&
-        onOpenEvidenceUpload
-      ) {
-        Alert.alert('Photo Evidence Needed', msg, [
+        promptCheckInRequired(msg);
+      } else if (msg.toLowerCase().includes('photographic evidence is required')) {
+        const target = selectedItem;
+        setSelectedItem(null);
+        Alert.alert('Photographic Evidence Required', msg, [
           { text: 'Cancel', style: 'cancel' },
           {
-            text: 'Open Evidence Upload',
-            onPress: () => {
-              setSelectedItem(null);
-              onOpenEvidenceUpload();
-            },
+            text: 'Attach Photo',
+            onPress: () => handleOpenEvidencePickerForItem(target),
           },
         ]);
       } else {
@@ -245,22 +472,20 @@ export default function WorkChecklistExecutionCard({
         </View>
 
         {checklist && checklist.status !== 'draft' && (
-          <View style={{ gap: 4 }}>
+          <View
+            style={{
+              height: 6,
+              borderRadius: 999,
+              backgroundColor: isDark ? '#1E293B' : '#E2E8F0',
+              overflow: 'hidden',
+            }}>
             <View
               style={{
-                height: 6,
-                borderRadius: 999,
-                backgroundColor: isDark ? '#1E293B' : '#E2E8F0',
-                overflow: 'hidden',
-              }}>
-              <View
-                style={{
-                  width: `${Math.min(100, Math.max(0, progressPct))}%`,
-                  height: '100%',
-                  backgroundColor: progressPct === 100 ? '#10B981' : '#0D9488',
-                }}
-              />
-            </View>
+                width: `${Math.min(100, Math.max(0, progressPct))}%`,
+                height: '100%',
+                backgroundColor: progressPct === 100 ? '#10B981' : '#0D9488',
+              }}
+            />
           </View>
         )}
       </TouchableOpacity>
@@ -288,7 +513,6 @@ export default function WorkChecklistExecutionCard({
 
           {checklist && (
             <>
-              {/* Phase Filter Tabs */}
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 <View style={{ flexDirection: 'row', gap: 6 }}>
                   <TouchableOpacity
@@ -334,28 +558,47 @@ export default function WorkChecklistExecutionCard({
                 </View>
               </ScrollView>
 
-              {/* Task List */}
-              <View style={{ gap: 8 }}>
+              {/* Task Items */}
+              <View style={{ gap: 10 }}>
                 {filteredItems.map((item) => {
                   const isDone = item.status === 'completed';
                   const isNaApproved =
                     item.status === 'not_applicable' &&
                     item.notApplicableReviewStatus === 'approved';
                   const isBlocked = item.status === 'blocked';
-                  const needsEvidence =
+                  const supportsPhotos =
+                    item.evidenceRequirement === 'before_photo' ||
+                    item.evidenceRequirement === 'after_photo' ||
+                    item.evidenceRequirement === 'both' ||
+                    item.evidenceRequirement === 'none';
+                  const requiresPhoto =
                     item.evidenceRequirement === 'before_photo' ||
                     item.evidenceRequirement === 'after_photo' ||
                     item.evidenceRequirement === 'both';
 
+                  const attachedList = itemEvidenceMap[item.itemId] ?? [];
+                  const isUploading = Boolean(uploadingItemIds[item.itemId]);
+                  const pendingFailed = pendingUploads[item.itemId];
+                  const evidenceReady = doesItemHaveRequiredEvidence(item);
+
+                  const evidenceStatusLabel = isUploading
+                    ? 'Uploading Evidence'
+                    : pendingFailed?.error
+                    ? 'Upload Failed'
+                    : attachedList.length > 0 && evidenceReady
+                    ? `Evidence Attached (${attachedList.length}/${maxPhotosPerItem})`
+                    : requiresPhoto
+                    ? 'Evidence Required'
+                    : attachedList.length > 0
+                    ? `${attachedList.length} Photo(s)`
+                    : null;
+
                   return (
-                    <TouchableOpacity
+                    <View
                       key={item.itemId}
-                      disabled={isReadOnly}
-                      activeOpacity={0.78}
-                      onPress={() => openItemSheet(item)}
                       style={{
                         padding: 12,
-                        borderRadius: 14,
+                        borderRadius: 16,
                         borderWidth: 1,
                         borderColor: isBlocked
                           ? 'rgba(239,68,68,0.35)'
@@ -365,76 +608,264 @@ export default function WorkChecklistExecutionCard({
                           ? '#1E293B'
                           : '#E2E8F0',
                         backgroundColor: isDark ? '#0B1324' : '#F8FAFC',
-                        flexDirection: 'row',
-                        alignItems: 'flex-start',
-                        gap: 10,
+                        gap: 8,
                       }}>
-                      <View style={{ marginTop: 2 }}>
-                        {isDone || isNaApproved ? (
-                          <CheckCircle2 size={19} color="#10B981" />
-                        ) : isBlocked ? (
-                          <AlertTriangle size={19} color="#EF4444" />
-                        ) : (
-                          <Circle size={19} color={isDark ? '#64748B' : '#94A3B8'} />
-                        )}
-                      </View>
-                      <View style={{ flex: 1, gap: 4 }}>
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            fontWeight: '700',
-                            color: isDark ? '#F1F5F9' : '#0F172A',
-                          }}>
-                          {item.title}
-                        </Text>
-                        {item.description ? (
-                          <Text style={{ fontSize: 11, color: isDark ? '#94A3B8' : '#64748B' }}>
-                            {item.description}
-                          </Text>
-                        ) : null}
-
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
-                          {item.required && (
-                            <Text style={{ fontSize: 10, fontWeight: '800', color: '#0D9488' }}>
-                              MANDATORY
-                            </Text>
-                          )}
-                          {item.startWorkGate && item.phase === 'pre_work' && (
-                            <Text style={{ fontSize: 10, fontWeight: '800', color: '#D97706' }}>
-                              · PRE-WORK GATE
-                            </Text>
-                          )}
-                          {needsEvidence && (
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-                              <Camera size={11} color="#2563EB" />
-                              <Text style={{ fontSize: 10, fontWeight: '700', color: '#2563EB' }}>
-                                {item.evidenceRequirement === 'before_photo'
-                                  ? `Before Photo (${beforePhotoCount})`
-                                  : item.evidenceRequirement === 'after_photo'
-                                  ? `After Photo (${afterPhotoCount})`
-                                  : `Before & After Photos`}
-                              </Text>
-                            </View>
-                          )}
-                          {item.status === 'not_applicable' && (
-                            <Text
-                              style={{
-                                fontSize: 10,
-                                fontWeight: '700',
-                                color: isNaApproved ? '#10B981' : '#D97706',
-                              }}>
-                              {isNaApproved ? 'N/A Approved' : 'N/A Pending UO'}
-                            </Text>
+                      {/* Row Header: tap to complete / block / N/A */}
+                      <TouchableOpacity
+                        disabled={isReadOnly}
+                        activeOpacity={0.78}
+                        onPress={() => openItemSheet(item)}
+                        style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
+                        <View style={{ marginTop: 2 }}>
+                          {isDone || isNaApproved ? (
+                            <CheckCircle2 size={20} color="#10B981" />
+                          ) : isBlocked ? (
+                            <AlertTriangle size={20} color="#EF4444" />
+                          ) : (
+                            <Circle size={20} color={isDark ? '#64748B' : '#94A3B8'} />
                           )}
                         </View>
-                      </View>
-                      {item.protected && <Lock size={13} color="#64748B" />}
-                    </TouchableOpacity>
+                        <View style={{ flex: 1, gap: 4 }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              fontWeight: '700',
+                              color: isDark ? '#F1F5F9' : '#0F172A',
+                            }}>
+                            {item.title}
+                          </Text>
+                          {item.description ? (
+                            <Text style={{ fontSize: 11, color: isDark ? '#94A3B8' : '#64748B' }}>
+                              {item.description}
+                            </Text>
+                          ) : null}
+                          {item.photoGuidance ? (
+                            <Text style={{ fontSize: 11, fontStyle: 'italic', color: '#0D9488' }}>
+                              Photo Guide: {item.photoGuidance}
+                            </Text>
+                          ) : null}
+
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                            {item.required ? (
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: '#0D9488' }}>
+                                MANDATORY
+                              </Text>
+                            ) : (
+                              <Text style={{ fontSize: 10, fontWeight: '700', color: '#64748B' }}>
+                                OPTIONAL
+                              </Text>
+                            )}
+                            {item.startWorkGate && item.phase === 'pre_work' && (
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: '#D97706' }}>
+                                · PRE-WORK GATE
+                              </Text>
+                            )}
+                            {evidenceStatusLabel && (
+                              <View
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 3,
+                                  paddingHorizontal: 6,
+                                  paddingVertical: 1,
+                                  borderRadius: 6,
+                                  backgroundColor: isUploading
+                                    ? 'rgba(245,158,11,0.16)'
+                                    : pendingFailed?.error
+                                    ? 'rgba(239,68,68,0.16)'
+                                    : attachedList.length > 0 && evidenceReady
+                                    ? 'rgba(16,185,129,0.16)'
+                                    : 'rgba(37,99,235,0.14)',
+                                }}>
+                                <Camera
+                                  size={10}
+                                  color={
+                                    isUploading
+                                      ? '#D97706'
+                                      : pendingFailed?.error
+                                      ? '#EF4444'
+                                      : attachedList.length > 0 && evidenceReady
+                                      ? '#059669'
+                                      : '#2563EB'
+                                  }
+                                />
+                                <Text
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: '800',
+                                    color: isUploading
+                                      ? '#D97706'
+                                      : pendingFailed?.error
+                                      ? '#EF4444'
+                                      : attachedList.length > 0 && evidenceReady
+                                      ? '#059669'
+                                      : '#2563EB',
+                                  }}>
+                                  {evidenceStatusLabel}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                        </View>
+                        {item.protected && <Lock size={13} color="#64748B" />}
+                      </TouchableOpacity>
+
+                      {/* Blocker / Notes Display */}
+                      {isBlocked && item.blockedReason ? (
+                        <Text style={{ fontSize: 11, color: '#EF4444', marginLeft: 30 }}>
+                          Blocker: {item.blockedReason}
+                        </Text>
+                      ) : item.completionNotes ? (
+                        <Text style={{ fontSize: 11, color: isDark ? '#94A3B8' : '#64748B', marginLeft: 30 }}>
+                          Note: {item.completionNotes}
+                        </Text>
+                      ) : null}
+
+                      {/* Failed Upload Retry Bar */}
+                      {pendingFailed?.error && (
+                        <View
+                          style={{
+                            marginLeft: 30,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: 8,
+                            borderRadius: 10,
+                            backgroundColor: isDark ? 'rgba(239,68,68,0.14)' : '#FEF2F2',
+                          }}>
+                          <Text
+                            numberOfLines={2}
+                            style={{ flex: 1, fontSize: 11, color: '#EF4444', marginRight: 8 }}>
+                            {pendingFailed.error}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() =>
+                              performUploadForItem(
+                                item,
+                                {
+                                  uri: pendingFailed.localUri,
+                                  mimeType: pendingFailed.mimeType,
+                                  width: 1200,
+                                  height: 900,
+                                  source: pendingFailed.source,
+                                },
+                                pendingFailed.caption,
+                                pendingFailed
+                              )
+                            }
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 8,
+                              paddingVertical: 5,
+                              borderRadius: 8,
+                              backgroundColor: '#EF4444',
+                            }}>
+                            <RefreshCw size={11} color="#FFF" />
+                            <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#FFF' }}>
+                              Retry
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+
+                      {/* Attached Thumbnails + Add Photo Button */}
+                      {(attachedList.length > 0 || (supportsPhotos && !isReadOnly && !item.startWorkGate)) && (
+                        <View
+                          style={{
+                            marginLeft: 30,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}>
+                          {attachedList.map((att: any) => (
+                            <TouchableOpacity
+                              key={String(att._id)}
+                              activeOpacity={0.85}
+                              onPress={() =>
+                                att.imageUrl &&
+                                setPreviewTarget({
+                                  itemId: item.itemId,
+                                  storageId: String(att.storageId),
+                                  meta: {
+                                    uri: att.imageUrl,
+                                    label: item.title,
+                                    evidenceSource: att.evidenceSource,
+                                    evidenceType: att.evidenceType,
+                                    uploadedAt: att.uploadedAt,
+                                    visitPurpose: att.visitPurpose,
+                                    checklistItemTitle: item.title,
+                                    caption: att.caption,
+                                    workCycle: att.workCycle,
+                                  },
+                                })
+                              }
+                              style={{
+                                width: 52,
+                                height: 52,
+                                borderRadius: 10,
+                                overflow: 'hidden',
+                                borderWidth: 1,
+                                borderColor: isDark ? '#334155' : '#CBD5E1',
+                              }}>
+                              {att.imageUrl ? (
+                                <Image
+                                  source={{ uri: att.imageUrl }}
+                                  style={{ width: '100%', height: '100%' }}
+                                  resizeMode="cover"
+                                />
+                              ) : (
+                                <View
+                                  style={{
+                                    flex: 1,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    backgroundColor: '#1E293B',
+                                  }}>
+                                  <Camera size={16} color="#94A3B8" />
+                                </View>
+                              )}
+                            </TouchableOpacity>
+                          ))}
+
+                          {!isReadOnly &&
+                            supportsPhotos &&
+                            !item.startWorkGate &&
+                            attachedList.length < maxPhotosPerItem && (
+                              <TouchableOpacity
+                                disabled={isUploading}
+                                onPress={() => handleOpenEvidencePickerForItem(item)}
+                                style={{
+                                  height: 52,
+                                  paddingHorizontal: 10,
+                                  borderRadius: 10,
+                                  borderWidth: 1,
+                                  borderStyle: 'dashed',
+                                  borderColor: '#0D9488',
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  backgroundColor: isDark ? 'rgba(13,148,136,0.08)' : '#F0FDFA',
+                                }}>
+                                {isUploading ? (
+                                  <ActivityIndicator size="small" color="#0D9488" />
+                                ) : (
+                                  <Plus size={14} color="#0D9488" />
+                                )}
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: '#0D9488' }}>
+                                  {isUploading ? 'Uploading' : 'Add Photo'}
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                        </View>
+                      )}
+                    </View>
                   );
                 })}
               </View>
 
-              {/* Blocking summary hint if Work Completed checkout isn't unlocked yet */}
               {checklist.status !== 'draft' &&
                 !compliance?.canCompleteWorkCheckout &&
                 (compliance?.blockingReasons?.length ?? 0) > 0 && (
@@ -447,7 +878,8 @@ export default function WorkChecklistExecutionCard({
                       borderColor: 'rgba(59,130,246,0.25)',
                     }}>
                     <Text style={{ fontSize: 11, color: isDark ? '#93C5FD' : '#1D4ED8' }}>
-                      {compliance?.blockingReasons[0]} (Partial/incomplete site check-out remains available anytime.)
+                      {compliance?.blockingReasons[0]} (Partial/incomplete site check-out remains
+                      available anytime.)
                     </Text>
                   </View>
                 )}
@@ -456,7 +888,7 @@ export default function WorkChecklistExecutionCard({
         </View>
       )}
 
-      {/* Field Officer Task Action Modal */}
+      {/* Checklist Item Completion / Blocker / N/A Sheet */}
       <Modal
         visible={Boolean(selectedItem)}
         transparent
@@ -494,7 +926,6 @@ export default function WorkChecklistExecutionCard({
               {selectedItem?.title}
             </Text>
 
-            {/* Status mode pills */}
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity
                 onPress={() => setActionMode('complete')}
@@ -566,13 +997,13 @@ export default function WorkChecklistExecutionCard({
             {actionMode === 'complete' ? (
               <View style={{ gap: 8 }}>
                 {selectedItem &&
-                  selectedItem.evidenceRequirement !== 'none' &&
-                  selectedItem.evidenceRequirement !== 'note' &&
-                  onOpenEvidenceUpload && (
+                  !selectedItem.startWorkGate &&
+                  selectedItem.evidenceRequirement !== 'note' && (
                     <TouchableOpacity
                       onPress={() => {
+                        const target = selectedItem;
                         setSelectedItem(null);
-                        onOpenEvidenceUpload();
+                        handleOpenEvidencePickerForItem(target);
                       }}
                       style={{
                         flexDirection: 'row',
@@ -585,10 +1016,24 @@ export default function WorkChecklistExecutionCard({
                       }}>
                       <Camera size={15} color="#2563EB" />
                       <Text style={{ fontSize: 12, fontWeight: '700', color: '#2563EB' }}>
-                        Upload / Verify Evidence Photo
+                        Attach / Link Checklist Photo (
+                        {(itemEvidenceMap[selectedItem.itemId] ?? []).length}/{maxPhotosPerItem})
                       </Text>
                     </TouchableOpacity>
                   )}
+
+                {onOpenEvidenceUpload && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setSelectedItem(null);
+                      onOpenEvidenceUpload();
+                    }}
+                    style={{ alignItems: 'center', paddingVertical: 4 }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#0D9488' }}>
+                      Open General Field Verification Upload
+                    </Text>
+                  </TouchableOpacity>
+                )}
 
                 <TextInput
                   value={noteInput}
@@ -698,6 +1143,65 @@ export default function WorkChecklistExecutionCard({
           </View>
         </View>
       </Modal>
+
+      {/* Shared Checklist Evidence Picker (Camera / Gallery / Existing Issue Library) */}
+      <IssueEvidencePickerModal
+        visible={Boolean(pickerItem)}
+        title="Attach Checklist Photo"
+        subtitle={pickerItem?.title}
+        userId={userId}
+        issueId={issueId}
+        targetUsage="checklist_item"
+        targetItemId={pickerItem?.itemId}
+        maxSelectable={
+          pickerItem
+            ? Math.max(1, maxPhotosPerItem - (itemEvidenceMap[pickerItem.itemId] ?? []).length)
+            : maxPhotosPerItem
+        }
+        allowCaptionInput={true}
+        onClose={() => setPickerItem(null)}
+        onSelectCapturedImage={async (prepared, cap) => {
+          if (pickerItem) {
+            await performUploadForItem(pickerItem, prepared, cap);
+          }
+        }}
+        onSelectExistingItems={async (chosen) => {
+          if (pickerItem) {
+            await handleLinkExistingForItem(pickerItem, chosen);
+          }
+        }}
+      />
+
+      {/* Full Screen Preview + Caption + Confirmation-Guarded Remove */}
+      <FullScreenImagePreviewModal
+        visible={Boolean(previewTarget)}
+        image={previewTarget?.meta ?? null}
+        canEditCaption={!isReadOnly}
+        canRemove={!isReadOnly}
+        onClose={() => setPreviewTarget(null)}
+        onSaveCaption={async (newCaption) => {
+          if (!userId || !checklist || !previewTarget) return;
+          await updateChecklistCaption({
+            userId,
+            checklistId: checklist._id,
+            itemId: previewTarget.itemId,
+            storageId: previewTarget.storageId,
+            caption: newCaption,
+          });
+          setPreviewTarget((prev) =>
+            prev ? { ...prev, meta: { ...prev.meta, caption: newCaption } } : null
+          );
+        }}
+        onRemove={async () => {
+          if (!userId || !checklist || !previewTarget) return;
+          await removeChecklistEvidence({
+            userId,
+            checklistId: checklist._id,
+            itemId: previewTarget.itemId,
+            storageId: previewTarget.storageId,
+          });
+        }}
+      />
     </View>
   );
 }

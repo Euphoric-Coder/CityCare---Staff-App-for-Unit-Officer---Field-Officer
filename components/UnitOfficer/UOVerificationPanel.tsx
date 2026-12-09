@@ -1031,6 +1031,93 @@ export default function UOVerificationPanel({
               <Text style={{ fontSize: 12, color: isDark ? '#94A3B8' : '#64748B' }}>
                 {checklistData.compliance?.statusSummary || 'Checklist status synced'}
               </Text>
+
+              {/* Verification vs Checklist Evidence Provenance Distinction */}
+              {Array.isArray(checklistData.verificationEvidenceProvenance) &&
+                checklistData.verificationEvidenceProvenance.length > 0 && (
+                  <View style={{ gap: 4, marginTop: 2 }}>
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: '800',
+                        color: isDark ? '#94A3B8' : '#475569',
+                      }}>
+                      Verification Evidence Provenance
+                    </Text>
+                    {checklistData.verificationEvidenceProvenance.map((prov: any, pIdx: number) => (
+                      <Text
+                        key={`${prov.role}-${pIdx}`}
+                        style={{ fontSize: 11, color: isDark ? '#CBD5E1' : '#334155' }}>
+                        • {prov.role === 'before' ? 'Before' : 'After'} Photo:{' '}
+                        {prov.evidenceSource === 'existing_checklist'
+                          ? `Reused from Checklist${prov.checklistItemTitle ? ` (${prov.checklistItemTitle})` : ''}`
+                          : prov.evidenceSource === 'rework_carry_forward'
+                          ? `Carried forward (Cycle #${prov.reusedFromCycle ?? prov.workCycle})`
+                          : prov.evidenceSource === 'gallery'
+                          ? 'Gallery Upload'
+                          : 'Camera Capture'}
+                      </Text>
+                    ))}
+                  </View>
+                )}
+
+              {/* Checklist-Specific Attached Photos Summary */}
+              {checklistData.itemEvidence &&
+                Object.keys(checklistData.itemEvidence).length > 0 && (
+                  <View style={{ gap: 6, marginTop: 4 }}>
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: '800',
+                        color: '#0D9488',
+                      }}>
+                      Checklist-Specific Evidence (
+                      {Object.values(checklistData.itemEvidence).reduce(
+                        (sum: number, arr: any) => sum + (Array.isArray(arr) ? arr.length : 0),
+                        0
+                      )}{' '}
+                      photos)
+                    </Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        {Object.entries(checklistData.itemEvidence).flatMap(([itemId, arr]: [string, any]) =>
+                          (arr ?? []).map((att: any) => {
+                            const matchedTask = (checklistData.checklist?.items ?? []).find(
+                              (t: any) => t.itemId === itemId
+                            );
+                            return (
+                              <TouchableOpacity
+                                key={String(att._id)}
+                                onPress={() =>
+                                  att.imageUrl &&
+                                  setPreviewImage({
+                                    uri: att.imageUrl,
+                                    label: `${matchedTask?.title ?? 'Checklist'} (${String(att.evidenceSource).replace(/_/g, ' ')})`,
+                                  })
+                                }
+                                style={{
+                                  width: 58,
+                                  height: 58,
+                                  borderRadius: 10,
+                                  overflow: 'hidden',
+                                  borderWidth: 1,
+                                  borderColor: isDark ? '#334155' : '#CBD5E1',
+                                }}>
+                                {att.imageUrl ? (
+                                  <Image
+                                    source={{ uri: att.imageUrl }}
+                                    style={{ width: '100%', height: '100%' }}
+                                    resizeMode="cover"
+                                  />
+                                ) : null}
+                              </TouchableOpacity>
+                            );
+                          })
+                        )}
+                      </View>
+                    </ScrollView>
+                  </View>
+                )}
               {checklistData.advisoryReview && (
                 <View
                   style={{

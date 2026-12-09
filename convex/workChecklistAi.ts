@@ -156,6 +156,8 @@ JSON SCHEMA TO RETURN:
       "phase": "pre_work" | "work_execution" | "post_work",
       "required": true | false,
       "evidenceRequirement": "none" | "before_photo" | "after_photo" | "both" | "note",
+      "minPhotos": 1 to 3 (optional, only when photo evidence is required),
+      "photoGuidance": "Short 1-sentence guidance of what the photo must show (under 120 chars, optional)",
       "confidence": 0.0 to 0.99,
       "rationale": "Why this task fits this specific issue"
     }

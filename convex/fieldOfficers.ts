@@ -10,6 +10,10 @@ import {
   resolveIssueWorkCycle,
   SITE_VISIT_POLICY,
 } from '../lib/siteVisitConfig';
+import {
+  WORK_CHECKLIST_POLICY,
+  validateEvidenceReuseEligibility,
+} from '../lib/checklistConfig';
 
 export const getFieldOfficerByUserId = query({
   args: { userId: v.id('users') },
@@ -230,6 +234,7 @@ export const authorizeResolutionUpload = mutation({
     userId: v.id('users'),
     issueId: v.id('issues'),
     evidenceType: v.union(v.literal('before'), v.literal('after')),
+    evidenceSource: v.optional(v.union(v.literal('camera'), v.literal('gallery'))),
   },
 
   handler: async (ctx, args) => {
@@ -281,7 +286,10 @@ export const authorizeResolutionUpload = mutation({
       fieldOfficerId: officer._id,
       fieldOfficerUserId: officer.userId,
       workCycle,
+      evidenceScope: 'field_verification',
       evidenceType: args.evidenceType,
+      evidenceSource: args.evidenceSource ?? 'camera',
+      isReusedReference: false,
       uploadStatus: 'authorized',
       authorizedAt: now,
       expiresAt,
@@ -460,21 +468,37 @@ export const attachResolutionEvidence = mutation({
       }
     }
 
-    // Verify storage object actually exists and is not bound elsewhere
+    // Verify storage object actually exists and is not hijacked from another issue or pending upload
     const storageMeta = await ctx.db.system.get(args.storageId);
     if (!storageMeta) {
       throw new ConvexError('Uploaded storage object was not found.');
+    }
+
+    const mime = String(storageMeta.contentType ?? '').toLowerCase();
+    if (mime && !WORK_CHECKLIST_POLICY.ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+      throw new ConvexError('Unsupported image format uploaded.');
+    }
+    if (
+      typeof storageMeta.size === 'number' &&
+      storageMeta.size > WORK_CHECKLIST_POLICY.MAX_EVIDENCE_FILE_SIZE_BYTES
+    ) {
+      throw new ConvexError('Uploaded image exceeds maximum size limit.');
     }
 
     const duplicateStorageUse = await ctx.db
       .query('issueEvidence')
       .withIndex('by_storage', (q) => q.eq('storageId', args.storageId))
       .first();
-    if (duplicateStorageUse && duplicateStorageUse._id !== evidence._id) {
+    if (
+      duplicateStorageUse &&
+      duplicateStorageUse._id !== evidence._id &&
+      (String(duplicateStorageUse.issueId) !== String(issue._id) ||
+        duplicateStorageUse.evidenceScope !== 'checklist_item')
+    ) {
       throw new ConvexError('This storage object is already attached to another evidence record.');
     }
 
-    // Supersede earlier attached items of the same type in this cycle (preserving historical storage files)
+    // Supersede earlier attached items of the same verification scope & type in this cycle
     const priorInCycle = await ctx.db
       .query('issueEvidence')
       .withIndex('by_issue_cycle', (q) => q.eq('issueId', issue._id).eq('workCycle', currentCycle))
@@ -483,6 +507,7 @@ export const attachResolutionEvidence = mutation({
     for (const prev of priorInCycle) {
       if (
         prev._id !== evidence._id &&
+        (prev.evidenceScope ?? 'field_verification') === 'field_verification' &&
         prev.evidenceType === evidence.evidenceType &&
         prev.uploadStatus === 'attached'
       ) {
@@ -494,6 +519,8 @@ export const attachResolutionEvidence = mutation({
       storageId: args.storageId,
       uploadStatus: 'attached',
       attachedAt: now,
+      contentType: mime || undefined,
+      fileSizeBytes: typeof storageMeta.size === 'number' ? storageMeta.size : undefined,
     });
 
     const existingDraft =
@@ -506,6 +533,10 @@ export const attachResolutionEvidence = mutation({
             afterPhotos: undefined,
             beforeLocation: undefined,
             afterLocation: undefined,
+            beforeSource: undefined,
+            afterSource: undefined,
+            beforeChecklistItemId: undefined,
+            afterChecklistItemId: undefined,
             updatedAt: now,
           };
 
@@ -515,6 +546,18 @@ export const attachResolutionEvidence = mutation({
       beforePhotos:
         evidence.evidenceType === 'before' ? [args.storageId] : existingDraft.beforePhotos,
       afterPhotos: evidence.evidenceType === 'after' ? [args.storageId] : existingDraft.afterPhotos,
+      beforeSource:
+        evidence.evidenceType === 'before'
+          ? evidence.evidenceSource ?? 'camera'
+          : existingDraft.beforeSource,
+      afterSource:
+        evidence.evidenceType === 'after'
+          ? evidence.evidenceSource ?? 'camera'
+          : existingDraft.afterSource,
+      beforeChecklistItemId:
+        evidence.evidenceType === 'before' ? undefined : existingDraft.beforeChecklistItemId,
+      afterChecklistItemId:
+        evidence.evidenceType === 'after' ? undefined : existingDraft.afterChecklistItemId,
       beforeLocation:
         evidence.evidenceType === 'before' && args.coordinates
           ? args.coordinates
@@ -542,6 +585,288 @@ export const attachResolutionEvidence = mutation({
       workCycle: currentCycle,
       attachedAt: now,
     };
+  },
+});
+
+export const selectExistingEvidenceForVerification = mutation({
+  args: {
+    userId: v.id('users'),
+    issueId: v.id('issues'),
+    role: v.union(v.literal('before'), v.literal('after')),
+    storageId: v.id('_storage'),
+    coordinates: v.optional(
+      v.object({
+        latitude: v.number(),
+        longitude: v.number(),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    const { user, officer } = await resolveApprovedFieldOfficer(ctx, args.userId);
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+
+    if (!issue.assignedFieldOfficer || String(issue.assignedFieldOfficer) !== String(officer.userId)) {
+      throw new ConvexError('Unauthorized: this issue is not assigned to you.');
+    }
+
+    const compliance = await evaluateIssueVisitCompliance(ctx, {
+      issue,
+      officerUserId: user._id,
+      officerProfileId: officer._id,
+    });
+    if (!compliance.actions.uploadEvidence.allowed || !compliance.activeVisit) {
+      throw new ConvexError(
+        compliance.actions.uploadEvidence.message ||
+          'An active verified work visit is required before selecting verification evidence.'
+      );
+    }
+
+    const checklistGate = await evaluateIssueChecklistCompliance(ctx, {
+      issue,
+      context: 'evidence',
+    });
+    if (!checklistGate.compliance.canUploadEvidence) {
+      throw new ConvexError(
+        checklistGate.compliance.blockingReasons[0] ||
+          'An approved Work Checklist is required before preparing verification evidence.'
+      );
+    }
+
+    const currentCycle = compliance.workCycle;
+    const sid = String(args.storageId);
+
+    const [allIssueEvidences, allChecklistEvidences] = await Promise.all([
+      ctx.db
+        .query('issueEvidence')
+        .withIndex('by_issue', (q) => q.eq('issueId', issue._id))
+        .collect(),
+      ctx.db
+        .query('checklistEvidence')
+        .withIndex('by_issue', (q) => q.eq('issueId', issue._id))
+        .collect(),
+    ]);
+
+    const matchedEv = allIssueEvidences.find(
+      (e: any) =>
+        String(e.storageId) === sid &&
+        (e.uploadStatus === 'attached' || e.uploadStatus === 'superseded')
+    );
+    const matchedCe = allChecklistEvidences.find(
+      (e: any) => String(e.storageId) === sid && e.status === 'active'
+    );
+    const inLegacyBefore = (issue.beforePhotos ?? []).map(String).includes(sid);
+    const inLegacyAfter = (issue.afterPhotos ?? []).map(String).includes(sid);
+
+    if (!matchedEv && !matchedCe && !inLegacyBefore && !inLegacyAfter) {
+      throw new ConvexError(
+        'Unauthorized evidence reference: selected photograph does not belong to this issue.'
+      );
+    }
+
+    const candidateType = matchedEv
+      ? matchedEv.evidenceType
+      : matchedCe
+      ? matchedCe.evidenceType
+      : inLegacyBefore
+      ? 'before'
+      : 'after';
+    const candidateCycle = matchedEv?.workCycle ?? matchedCe?.workCycle ?? currentCycle;
+    const isReworkCycle =
+      currentCycle > 1 ||
+      String(issue.status ?? '').toLowerCase() === 'rework_required' ||
+      Boolean(issue.lastReworkRequestedAt);
+
+    const oppositeDraftIds =
+      args.role === 'before'
+        ? (issue.verificationDraft?.afterPhotos ?? []).map(String)
+        : (issue.verificationDraft?.beforePhotos ?? []).map(String);
+
+    const check = validateEvidenceReuseEligibility({
+      targetIssueId: String(issue._id),
+      targetWorkCycle: currentCycle,
+      isReworkCycle,
+      reworkReasons: issue.reworkReasons ?? [],
+      targetUsage: args.role === 'before' ? 'verification_before' : 'verification_after',
+      existingTargetStorageIds: [],
+      contradictoryStorageIds: oppositeDraftIds,
+      candidate: {
+        issueId: String(issue._id),
+        workCycle: candidateCycle,
+        storageId: sid,
+        evidenceType: candidateType,
+        uploadStatus: matchedEv?.uploadStatus ?? 'attached',
+      },
+    });
+
+    if (!check.eligible) {
+      throw new ConvexError(check.reason || 'Selected photograph is not eligible for reuse.');
+    }
+
+    const now = Date.now();
+
+    // Supersede previous field verification refs for this role/cycle
+    for (const prev of allIssueEvidences) {
+      if (
+        prev.workCycle === currentCycle &&
+        (prev.evidenceScope ?? 'field_verification') === 'field_verification' &&
+        prev.evidenceType === args.role &&
+        prev.uploadStatus === 'attached'
+      ) {
+        await ctx.db.patch(prev._id, { uploadStatus: 'superseded' });
+      }
+    }
+
+    const sourceTag = check.isHistoricalCarryForward
+      ? ('rework_carry_forward' as const)
+      : matchedCe
+      ? ('existing_checklist' as const)
+      : ('existing_verification' as const);
+
+    const refId = await ctx.db.insert('issueEvidence', {
+      issueId: issue._id,
+      visitId: compliance.activeVisit._id,
+      fieldOfficerId: officer._id,
+      fieldOfficerUserId: user._id,
+      workCycle: currentCycle,
+      evidenceScope: 'field_verification',
+      evidenceType: args.role,
+      evidenceSource: sourceTag,
+      checklistId: matchedCe?.checklistId ?? matchedEv?.checklistId,
+      checklistItemId: matchedCe?.checklistItemId ?? matchedEv?.checklistItemId,
+      caption: matchedCe?.caption ?? matchedEv?.caption,
+      isReusedReference: true,
+      reusedFromEvidenceId: matchedEv?._id,
+      storageId: args.storageId,
+      uploadStatus: 'attached',
+      authorizedAt: now,
+      attachedAt: now,
+      expiresAt: now + SITE_VISIT_POLICY.EVIDENCE_UPLOAD_AUTH_TTL_MS,
+      retryCount: 0,
+    });
+
+    const existingDraft =
+      issue.verificationDraft && issue.verificationDraft.workCycle === currentCycle
+        ? issue.verificationDraft
+        : {
+            workCycle: currentCycle,
+            notes: undefined,
+            beforePhotos: undefined,
+            afterPhotos: undefined,
+            beforeLocation: undefined,
+            afterLocation: undefined,
+            beforeSource: undefined,
+            afterSource: undefined,
+            beforeChecklistItemId: undefined,
+            afterChecklistItemId: undefined,
+            updatedAt: now,
+          };
+
+    const nextDraft = {
+      ...existingDraft,
+      workCycle: currentCycle,
+      beforePhotos: args.role === 'before' ? [args.storageId] : existingDraft.beforePhotos,
+      afterPhotos: args.role === 'after' ? [args.storageId] : existingDraft.afterPhotos,
+      beforeSource: args.role === 'before' ? sourceTag : existingDraft.beforeSource,
+      afterSource: args.role === 'after' ? sourceTag : existingDraft.afterSource,
+      beforeChecklistItemId:
+        args.role === 'before'
+          ? matchedCe?.checklistItemId ?? matchedEv?.checklistItemId
+          : existingDraft.beforeChecklistItemId,
+      afterChecklistItemId:
+        args.role === 'after'
+          ? matchedCe?.checklistItemId ?? matchedEv?.checklistItemId
+          : existingDraft.afterChecklistItemId,
+      beforeLocation:
+        args.role === 'before' && args.coordinates ? args.coordinates : existingDraft.beforeLocation,
+      afterLocation:
+        args.role === 'after' && args.coordinates ? args.coordinates : existingDraft.afterLocation,
+      updatedAt: now,
+    };
+
+    await ctx.db.patch(issue._id, {
+      workCycle: currentCycle,
+      verificationDraft: nextDraft,
+    });
+
+    await auditIssueActionMobile(ctx, {
+      issue,
+      performedByUserId: user._id,
+      performerRole: 'field_officer',
+      action: 'verification_existing_evidence_selected',
+      actionCategory: 'verification',
+      newValue: {
+        role: args.role,
+        storageId: sid,
+        sourceTag,
+        reusedFromCycle: candidateCycle < currentCycle ? candidateCycle : null,
+      },
+      description: `Selected existing ${sourceTag} photo as ${args.role} verification evidence for ${issue.issueCode} without duplicating storage.`,
+    });
+
+    const imageUrl = await ctx.storage.getUrl(args.storageId);
+
+    return {
+      evidenceId: refId,
+      storageId: args.storageId,
+      url: imageUrl,
+      evidenceSource: sourceTag,
+      checklistItemId: matchedCe?.checklistItemId ?? matchedEv?.checklistItemId ?? null,
+    };
+  },
+});
+
+export const removeVerificationDraftEvidence = mutation({
+  args: {
+    userId: v.id('users'),
+    issueId: v.id('issues'),
+    role: v.union(v.literal('before'), v.literal('after')),
+  },
+  handler: async (ctx, args) => {
+    const { user, officer } = await resolveApprovedFieldOfficer(ctx, args.userId);
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+    if (!issue.assignedFieldOfficer || String(issue.assignedFieldOfficer) !== String(officer.userId)) {
+      throw new ConvexError('Unauthorized: issue not assigned to you.');
+    }
+
+    const currentCycle = resolveIssueWorkCycle(issue);
+    const cycleEvs = await ctx.db
+      .query('issueEvidence')
+      .withIndex('by_issue_cycle', (q) =>
+        q.eq('issueId', issue._id).eq('workCycle', currentCycle)
+      )
+      .collect();
+
+    // Supersede draft verification reference rows ONLY (never touches checklistEvidence rows!)
+    for (const ev of cycleEvs) {
+      if (
+        (ev.evidenceScope ?? 'field_verification') === 'field_verification' &&
+        ev.evidenceType === args.role &&
+        ev.uploadStatus === 'attached'
+      ) {
+        await ctx.db.patch(ev._id, { uploadStatus: 'superseded' });
+      }
+    }
+
+    if (issue.verificationDraft && issue.verificationDraft.workCycle === currentCycle) {
+      await ctx.db.patch(issue._id, {
+        verificationDraft: {
+          ...issue.verificationDraft,
+          beforePhotos: args.role === 'before' ? undefined : issue.verificationDraft.beforePhotos,
+          afterPhotos: args.role === 'after' ? undefined : issue.verificationDraft.afterPhotos,
+          beforeSource: args.role === 'before' ? undefined : issue.verificationDraft.beforeSource,
+          afterSource: args.role === 'after' ? undefined : issue.verificationDraft.afterSource,
+          beforeChecklistItemId:
+            args.role === 'before' ? undefined : issue.verificationDraft.beforeChecklistItemId,
+          afterChecklistItemId:
+            args.role === 'after' ? undefined : issue.verificationDraft.afterChecklistItemId,
+          updatedAt: Date.now(),
+        },
+      });
+    }
+
+    return { success: true, preservedChecklistEvidence: true, updatedBy: user._id };
   },
 });
 
@@ -764,16 +1089,25 @@ async function verifySubmittedEvidenceIds(
       ? (params.issue.beforePhotos ?? []).map(String)
       : (params.issue.afterPhotos ?? []).map(String);
 
-  const cycleEvidenceDocs = await ctx.db
-    .query('issueEvidence')
-    .withIndex('by_issue_cycle', (q: any) =>
-      q.eq('issueId', params.issue._id).eq('workCycle', params.workCycle)
-    )
-    .collect();
+  const [cycleEvidenceDocs, issueChecklistEvidences] = await Promise.all([
+    ctx.db
+      .query('issueEvidence')
+      .withIndex('by_issue_cycle', (q: any) =>
+        q.eq('issueId', params.issue._id).eq('workCycle', params.workCycle)
+      )
+      .collect(),
+    ctx.db
+      .query('checklistEvidence')
+      .withIndex('by_issue_cycle', (q: any) =>
+        q.eq('issueId', params.issue._id).eq('workCycle', params.workCycle)
+      )
+      .collect(),
+  ]);
 
   for (const storageId of list) {
+    const sid = String(storageId);
     // Allow unchanged evidence carried forward from an earlier rework/reopen cycle on this issue
-    if (isReworkState && priorAttachedOnIssue.includes(String(storageId))) {
+    if (isReworkState && priorAttachedOnIssue.includes(sid)) {
       continue;
     }
 
@@ -783,18 +1117,27 @@ async function verifySubmittedEvidenceIds(
     }
 
     if (SITE_VISIT_POLICY.ENFORCE_CHECKIN_FOR_EVIDENCE_UPLOAD) {
-      const authorizedMatch = cycleEvidenceDocs.find(
+      const authorizedIssueMatch = cycleEvidenceDocs.find(
         (doc: any) =>
-          String(doc.storageId) === String(storageId) &&
+          String(doc.storageId) === sid &&
           doc.fieldOfficerId === params.officerProfileId &&
           doc.fieldOfficerUserId === params.officerUserId &&
-          doc.evidenceType === params.evidenceType &&
+          (doc.evidenceType === params.evidenceType || doc.evidenceType === 'checklist') &&
           doc.uploadStatus === 'attached'
       );
 
-      if (!authorizedMatch) {
+      const authorizedChecklistMatch = issueChecklistEvidences.find(
+        (doc: any) =>
+          String(doc.storageId) === sid &&
+          doc.fieldOfficerId === params.officerProfileId &&
+          doc.fieldOfficerUserId === params.officerUserId &&
+          (doc.evidenceType === params.evidenceType || doc.evidenceType === 'checklist') &&
+          doc.status === 'active'
+      );
+
+      if (!authorizedIssueMatch && !authorizedChecklistMatch) {
         throw new ConvexError(
-          `Official ${params.evidenceType} evidence must be uploaded during an authorized active work visit in the current work cycle.`
+          `Official ${params.evidenceType} evidence must be uploaded or linked from authorized evidence in the current work cycle.`
         );
       }
     }
@@ -865,6 +1208,16 @@ export const submitFieldOfficerWork = mutation({
       );
     }
 
+    // Reject contradictory before/after reuse
+    const beforeSet = new Set((args.beforePhotos ?? []).map(String));
+    for (const afterId of args.afterPhotos ?? []) {
+      if (beforeSet.has(String(afterId))) {
+        throw new ConvexError(
+          'Contradictory evidence: the same photograph cannot be submitted as both Before and After evidence.'
+        );
+      }
+    }
+
     await verifySubmittedEvidenceIds(ctx, {
       issue,
       officerProfileId: officerProfile._id,
@@ -885,12 +1238,75 @@ export const submitFieldOfficerWork = mutation({
 
     const now = Date.now();
 
+    // Record exact verification evidence provenance for Unit Officer inspection
+    const [issueEvRows, checklistEvRows] = await Promise.all([
+      ctx.db
+        .query('issueEvidence')
+        .withIndex('by_issue', (q) => q.eq('issueId', args.issueId))
+        .collect(),
+      ctx.db
+        .query('checklistEvidence')
+        .withIndex('by_issue', (q) => q.eq('issueId', args.issueId))
+        .collect(),
+    ]);
+
+    const itemTitleMap = new Map<string, string>();
+    for (const it of checklistGate.checklist?.items ?? []) {
+      itemTitleMap.set(it.itemId, it.title);
+    }
+
+    const buildProvenance = (ids: Id<'_storage'>[] | undefined, role: 'before' | 'after') =>
+      (ids ?? []).map((sid) => {
+        const strId = String(sid);
+        const verEv = issueEvRows.find(
+          (e: any) =>
+            String(e.storageId) === strId &&
+            e.workCycle === compliance.workCycle &&
+            (e.evidenceScope ?? 'field_verification') === 'field_verification' &&
+            e.evidenceType === role &&
+            e.uploadStatus === 'attached'
+        );
+        const ce = checklistEvRows.find(
+          (e: any) => String(e.storageId) === strId && e.status === 'active'
+        );
+        const origEv = issueEvRows.find((e: any) => String(e.storageId) === strId && !e.isReusedReference);
+        const checklistItemId = verEv?.checklistItemId ?? ce?.checklistItemId;
+        const source =
+          verEv?.evidenceSource ??
+          (ce ? 'existing_checklist' : origEv?.evidenceSource ?? 'existing_verification');
+        return {
+          storageId: sid,
+          role,
+          evidenceSource: source as
+            | 'camera'
+            | 'gallery'
+            | 'existing_verification'
+            | 'existing_checklist'
+            | 'rework_carry_forward',
+          workCycle: compliance.workCycle,
+          checklistItemId: checklistItemId ?? undefined,
+          checklistItemTitle: checklistItemId ? itemTitleMap.get(checklistItemId) : undefined,
+          visitId: verEv?.visitId ?? origEv?.visitId,
+          caption: verEv?.caption ?? ce?.caption ?? origEv?.caption,
+          uploadedAt: origEv?.attachedAt ?? ce?.uploadedAt ?? now,
+          selectedAt: now,
+          isReusedReference: Boolean(verEv?.isReusedReference || ce),
+          reusedFromCycle: origEv && origEv.workCycle < compliance.workCycle ? origEv.workCycle : undefined,
+        };
+      });
+
+    const verificationEvidenceProvenance = [
+      ...buildProvenance(args.beforePhotos, 'before'),
+      ...buildProvenance(args.afterPhotos, 'after'),
+    ];
+
     // Update Issue (FO submission) and clear working draft cleanly
     await ctx.db.patch(args.issueId, {
       beforePhotos: args.beforePhotos,
       afterPhotos: args.afterPhotos,
       beforeLocation: args.beforeLocation,
       afterLocation: args.afterLocation,
+      verificationEvidenceProvenance,
       notes: args.notes,
       status: 'pending_uo_verification',
       workCycle: compliance.workCycle,

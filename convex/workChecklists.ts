@@ -1472,7 +1472,8 @@ async function assertChecklistAttachmentVisitEligible(
   ctx: any,
   issue: any,
   user: any,
-  officer: any
+  officer: any,
+  targetItem?: IssueChecklistItemRecord | null
 ) {
   const visitCompliance = await evaluateIssueVisitCompliance(ctx, {
     issue,
@@ -1491,6 +1492,12 @@ async function assertChecklistAttachmentVisitEligible(
     throw new ConvexError(
       'Site Check-In Required: Please check in at the issue location before attaching photographic evidence to this checklist item.'
     );
+  }
+
+  if (targetItem?.phase === 'pre_work') {
+    // Pre-work checklist photo capture is permitted as soon as the Field Officer is checked in at the site,
+    // prior to starting work (even while issue status is still "assigned").
+    return visitCompliance;
   }
 
   if (!visitCompliance.actions.uploadEvidence.allowed) {
@@ -1569,7 +1576,13 @@ export const authorizeChecklistEvidenceUpload = mutation({
       );
     }
 
-    const visitCompliance = await assertChecklistAttachmentVisitEligible(ctx, issue, user, officer);
+    const visitCompliance = await assertChecklistAttachmentVisitEligible(
+      ctx,
+      issue,
+      user,
+      officer,
+      targetItem
+    );
     const activeVisit = visitCompliance.activeVisit;
     const evidenceType = resolveDefaultClassForItemRequirement(
       targetItem.evidenceRequirement,
@@ -1636,7 +1649,12 @@ export const retryChecklistEvidenceUploadUrl = mutation({
     const issue = await ctx.db.get(evidence.issueId);
     if (!issue) throw new ConvexError('Issue not found.');
 
-    await assertChecklistAttachmentVisitEligible(ctx, issue, user, officer);
+    const retryChecklist = evidence.checklistId ? await ctx.db.get(evidence.checklistId) : null;
+    const retryTargetItem = retryChecklist
+      ? (retryChecklist.items ?? []).find((i: any) => i.itemId === evidence.checklistItemId) ?? null
+      : null;
+
+    await assertChecklistAttachmentVisitEligible(ctx, issue, user, officer, retryTargetItem);
 
     const now = Date.now();
     const uploadUrl = await ctx.storage.generateUploadUrl();
@@ -1705,7 +1723,9 @@ export const attachChecklistUploadedEvidence = mutation({
       throw new ConvexError('Upload authorization window expired. Retry upload.');
     }
 
-    await assertChecklistAttachmentVisitEligible(ctx, issue, user, officer);
+    const attachTargetItem =
+      (checklist.items ?? []).find((i: any) => i.itemId === args.itemId) ?? null;
+    await assertChecklistAttachmentVisitEligible(ctx, issue, user, officer, attachTargetItem);
 
     const storageMeta = await ctx.db.system.get(args.storageId);
     if (!storageMeta) {
@@ -2132,7 +2152,13 @@ export const linkExistingEvidenceToChecklistItem = mutation({
     if (idx === -1) throw new ConvexError('Checklist item not found.');
     const targetItem = items[idx];
 
-    const visitCompliance = await assertChecklistAttachmentVisitEligible(ctx, issue, user, officer);
+    const visitCompliance = await assertChecklistAttachmentVisitEligible(
+      ctx,
+      issue,
+      user,
+      officer,
+      targetItem
+    );
     const currentCycle = resolveIssueWorkCycle(issue);
     if ((checklist.workCycle ?? 1) !== currentCycle) {
       throw new ConvexError('Cannot link evidence to a stale checklist.');
@@ -2403,7 +2429,7 @@ export const removeChecklistItemEvidence = mutation({
       updatedAt: now,
     });
 
-    // Reference-aware safeguard: ONLY consider removing unlinked temp storage if zero other refs remain
+    // Reference-aware safeguard: ONLY delete storage file & revoke issueEvidence when ZERO other refs remain
     // (never delete shared checklist links, issue photos, drafts, or historical records)
     const remainingChecklistRefs = (
       await ctx.db
@@ -2412,12 +2438,64 @@ export const removeChecklistItemEvidence = mutation({
         .collect()
     ).filter((r: any) => r.status === 'active');
 
+    const issueChecklists = await ctx.db
+      .query('issueChecklists')
+      .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+      .collect();
+
+    const hasChecklistArrayRef = issueChecklists.some((chk: any) =>
+      (chk.items ?? []).some(
+        (it: any) =>
+          (it.attachments ?? []).some((a: any) => String(a.storageId) === targetStorage) ||
+          (it.linkedBeforeStorageIds ?? []).map(String).includes(targetStorage) ||
+          (it.linkedAfterStorageIds ?? []).map(String).includes(targetStorage) ||
+          (it.linkedEvidenceStorageIds ?? []).map(String).includes(targetStorage)
+      )
+    );
+
+    const allStorageIssueEvidence = await ctx.db
+      .query('issueEvidence')
+      .withIndex('by_storage', (q: any) => q.eq('storageId', args.storageId))
+      .collect();
+
+    const hasOtherOrVerificationEvidenceRef = allStorageIssueEvidence.some(
+      (ev: any) =>
+        (ev.uploadStatus === 'attached' || ev.uploadStatus === 'superseded') &&
+        (String(ev.issueId) !== String(issue._id) ||
+          (ev.evidenceScope ?? 'field_verification') !== 'checklist_item')
+    );
+
     const isReferencedElsewhere =
       remainingChecklistRefs.length > 0 ||
+      hasChecklistArrayRef ||
+      hasOtherOrVerificationEvidenceRef ||
+      (issue.photos ?? []).map(String).includes(targetStorage) ||
       (issue.beforePhotos ?? []).map(String).includes(targetStorage) ||
       (issue.afterPhotos ?? []).map(String).includes(targetStorage) ||
       (issue.verificationDraft?.beforePhotos ?? []).map(String).includes(targetStorage) ||
       (issue.verificationDraft?.afterPhotos ?? []).map(String).includes(targetStorage);
+
+    let deletedStorageFile = false;
+    if (!isReferencedElsewhere) {
+      for (const ev of allStorageIssueEvidence) {
+        if (
+          String(ev.issueId) === String(issue._id) &&
+          ev.evidenceScope === 'checklist_item' &&
+          ev.uploadStatus !== 'revoked'
+        ) {
+          await ctx.db.patch(ev._id, { uploadStatus: 'revoked' });
+        }
+      }
+
+      if (typeof (ctx.storage as any)?.delete === 'function') {
+        try {
+          await ctx.storage.delete(args.storageId as Id<'_storage'>);
+          deletedStorageFile = true;
+        } catch {
+          deletedStorageFile = false;
+        }
+      }
+    }
 
     await auditIssueActionMobile(ctx, {
       issue,
@@ -2430,8 +2508,11 @@ export const removeChecklistItemEvidence = mutation({
         storageId: targetStorage,
         statusRecalculated,
         preservedSharedStorage: isReferencedElsewhere,
+        deletedStorageFile,
       },
-      description: `Removed checklist photo attachment from "${item.title}" on ${issue.issueCode}.`,
+      description: `Removed checklist photo attachment from "${item.title}" on ${issue.issueCode}${
+        deletedStorageFile ? ' (deleted from storage).' : '.'
+      }`,
     });
 
     const { compliance } = await evaluateIssueChecklistCompliance(ctx, { issue });
@@ -2441,6 +2522,7 @@ export const removeChecklistItemEvidence = mutation({
       compliance,
       statusRecalculated,
       preservedSharedStorage: isReferencedElsewhere,
+      deletedStorageFile,
     };
   },
 });

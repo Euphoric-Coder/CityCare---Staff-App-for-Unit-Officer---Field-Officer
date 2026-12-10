@@ -33,6 +33,9 @@ interface SiteVisitEnforcementModalProps {
   activeVisitPurposeLabel?: string | null;
   conflictingIssueCode?: string | null;
   isRework?: boolean;
+  hasActiveSiteVisit?: boolean;
+  canStartWorkNow?: boolean;
+  onStartWorkNow?: () => void;
   onCheckInNow: (recommendedPurpose: VisitPurpose) => void;
   onChangePurpose: (recommendedPurpose: VisitPurpose) => void;
   onCheckOutNow: () => void;
@@ -49,6 +52,9 @@ export default function SiteVisitEnforcementModal({
   activeVisitPurposeLabel,
   conflictingIssueCode,
   isRework = false,
+  hasActiveSiteVisit = false,
+  canStartWorkNow = false,
+  onStartWorkNow,
   onCheckInNow,
   onChangePurpose,
   onCheckOutNow,
@@ -116,6 +122,19 @@ export default function SiteVisitEnforcementModal({
     accentColor = decision.reasonCode === 'EXCEPTION_REJECTED' ? '#DC2626' : '#D97706';
     IconComponent = ShieldAlert;
     onPrimaryPress = onViewExceptionStatus;
+  } else if (decision.reasonCode === 'INVALID_ISSUE_STATUS') {
+    title = 'Start Work Required';
+    if (hasActiveSiteVisit) {
+      body = canStartWorkNow
+        ? 'You are already checked in at the issue site. Tap Start Work first before opening General Field Verification Upload.'
+        : 'You are already checked in at the issue site. Complete any required Pre-Work checklist gate items and tap Start Work before uploading general field verification evidence.';
+    } else {
+      body = decision.message;
+    }
+    primaryLabel = canStartWorkNow && onStartWorkNow ? 'Start Work Now' : 'Got It';
+    accentColor = '#0EA5A4';
+    IconComponent = canStartWorkNow && onStartWorkNow ? CheckCircle2 : AlertTriangle;
+    onPrimaryPress = canStartWorkNow && onStartWorkNow ? onStartWorkNow : onClose;
   } else if (decision.reasonCode === 'REWORK_VISIT_REQUIRED' || action === 'reupload_evidence') {
     title = 'Rework Check-In Required';
     body = `This issue has been returned for rework. You must check in for the current rework cycle before uploading updated verification details. Please ensure you are within ${radiusMetres} metres of the issue location.`;

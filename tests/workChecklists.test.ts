@@ -159,6 +159,9 @@ function makeCtx(db: InMemoryChecklistDb, authUserId?: string) {
     storage: {
       generateUploadUrl: async () => 'https://upload.convex.test/signed-url',
       getUrl: async (sid: string) => `https://storage.convex.test/${sid}`,
+      delete: async (sid: string) => {
+        await db.delete(sid);
+      },
     },
   };
 }
@@ -929,6 +932,8 @@ test('V2.3.1 Dedicated checklist evidence: GPS gate, separate storage ref, compl
   );
   if (afterItems.length > 1) {
     assert.equal(removalRes.preservedSharedStorage, true);
+    assert.equal(removalRes.deletedStorageFile, false);
+    assert.ok(await db.get('chk_after_storage_1'));
   }
 
   // Re-link and complete again
@@ -1007,4 +1012,145 @@ test('V2.3.1 Dedicated checklist evidence: GPS gate, separate storage ref, compl
   assert.equal(qaStats.summary.newUploadsCount, 1);
   assert.ok(qaStats.summary.reusedEvidenceCount >= 2);
   assert.equal(qaStats.summary.evidenceComplianceRate, 100);
+});
+
+test('V2.3.1 Pre-work checklist photo capture works once checked in even before Start Work (assigned status)', async () => {
+  const db = new InMemoryChecklistDb();
+  seedCoreActors(db);
+
+  const issueId = db.seed('issues', 'iss_prework_photo', {
+    issueCode: 'EL-2026-108',
+    title: 'Faulty streetlamp junction box',
+    description: 'Streetlight flickering with loose cover.',
+    category: 'electricity',
+    department: 'electricity',
+    city: 'AlphaCity',
+    priority: 'medium',
+    status: 'verified',
+    reportedBy: 'user_citizen',
+    assignedUnitOfficer: 'user_uo_1',
+    assignedFieldOfficer: null,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    workCycle: 1,
+    reopenCount: 0,
+    isReopened: false,
+    beforePhotos: [],
+    afterPhotos: [],
+  });
+
+  const draft = await handlerOf(workChecklists.createChecklistFromTemplate)(makeCtx(db), {
+    userId: 'user_uo_1',
+    issueId,
+  });
+  const approved = await handlerOf(workChecklists.approveIssueChecklist)(makeCtx(db), {
+    userId: 'user_uo_1',
+    checklistId: draft._id,
+  });
+  await handlerOf(unitOfficers.assignIssueToFieldOfficer)(makeCtx(db), {
+    issueId,
+    fieldOfficerId: 'fo_1',
+    assignedBy: 'user_uo_1',
+    issueTitle: 'Faulty streetlamp junction box',
+    issueCode: 'EL-2026-108',
+    isReassign: false,
+  });
+
+  const prePhotoItem = approved.items.find(
+    (i: any) => i.phase === 'pre_work' && i.evidenceRequirement === 'before_photo'
+  );
+  const execPhotoItem = approved.items.find(
+    (i: any) => i.phase === 'work_execution' && i.evidenceRequirement === 'after_photo'
+  );
+  assert.ok(prePhotoItem && execPhotoItem);
+
+  // Without check-in, pre-work photo capture is still blocked
+  await assert.rejects(
+    handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: prePhotoItem.itemId,
+      evidenceSource: 'camera',
+    }),
+    /Site Check-In Required/
+  );
+
+  // Check in (issue is still "assigned", BEFORE Start Work)
+  await handlerOf(fieldVisits.checkInToIssue)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    accuracy: 10,
+    visitPurpose: 'site_inspection',
+  });
+
+  // Pre-work photo upload & completion succeed while issue is still "assigned"
+  const authPre = await handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: prePhotoItem.itemId,
+    evidenceSource: 'camera',
+    caption: 'Junction enclosure inspected before work',
+  });
+  db.seed('_storage', 'chk_pre_elec_1', { contentType: 'image/jpeg', size: 18500 });
+  await handlerOf(workChecklists.attachChecklistUploadedEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: prePhotoItem.itemId,
+    evidenceId: authPre.evidenceId,
+    storageId: 'chk_pre_elec_1',
+  });
+
+  await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: prePhotoItem.itemId,
+    status: 'completed',
+    completionNotes: 'Pole bracket and box photographed safely.',
+  });
+
+  // Uploading a second gallery photo & deleting it removes both DB refs and Convex _storage file!
+  const authGallery = await handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: prePhotoItem.itemId,
+    evidenceSource: 'gallery',
+  });
+  db.seed('_storage', 'chk_pre_gallery_del', { contentType: 'image/jpeg', size: 19000 });
+  await handlerOf(workChecklists.attachChecklistUploadedEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: prePhotoItem.itemId,
+    evidenceId: authGallery.evidenceId,
+    storageId: 'chk_pre_gallery_del',
+  });
+
+  const delRes = await handlerOf(workChecklists.removeChecklistItemEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: prePhotoItem.itemId,
+    storageId: 'chk_pre_gallery_del',
+  });
+  assert.equal(delRes.preservedSharedStorage, false);
+  assert.equal(delRes.deletedStorageFile, true);
+  assert.equal(await db.get('chk_pre_gallery_del'), null);
+  const libAfterDelete = await handlerOf(workChecklists.getIssueEvidenceLibrary)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    targetUsage: 'checklist_item',
+    targetItemId: prePhotoItem.itemId,
+  });
+  assert.ok(!libAfterDelete.items.some((i: any) => i.storageId === 'chk_pre_gallery_del'));
+
+  // Work execution / post-work photo upload remains gated until Start Work + work visit
+  await assert.rejects(
+    handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: execPhotoItem.itemId,
+      evidenceSource: 'camera',
+    }),
+    /In Progress|Reopened|Rework Required|work visit/i
+  );
 });

@@ -1295,23 +1295,65 @@ export default function FieldIssueDetailScreen() {
             issueId={rawIssue._id}
             userId={user?.id as Id<'users'> | undefined}
             issueStatus={issue.status}
+            isSiteVisitStatusLoaded={issueVisitCompliance !== undefined}
+            hasActiveSiteVisit={Boolean(issueVisitCompliance?.summary?.hasActiveVisit)}
+            hasPendingExceptionReview={Boolean(
+              issueVisitCompliance?.summary?.hasPendingExceptionReview
+            )}
+            hasRejectedExceptionReview={Boolean(
+              issueVisitCompliance?.summary?.hasRejectedExceptionReview
+            )}
+            hasConflictingActiveVisit={Boolean(issueVisitCompliance?.hasConflictingActiveVisit)}
             canAttachChecklistEvidence={Boolean(issueVisitCompliance?.actions.uploadEvidence.allowed)}
+            uploadEvidenceReasonCode={issueVisitCompliance?.actions.uploadEvidence.reasonCode}
+            uploadEvidenceMessage={issueVisitCompliance?.actions.uploadEvidence.message}
             onOpenEvidenceUpload={handleOpenWorkFlow}
-            onRequireSiteVisit={() => {
-              const dec = issueVisitCompliance?.actions.uploadEvidence;
-              if (dec && !dec.allowed) {
+            onRequireSiteVisit={(mode, phase, reasonMessage) => {
+              if (!issueVisitCompliance) {
+                Alert.alert(
+                  'Checking Site Visit Status',
+                  'Verifying your active site visit requirements. Please try again in a moment.'
+                );
+                return;
+              }
+              const startDec = issueVisitCompliance.actions.startWork;
+              const uploadDec = issueVisitCompliance.actions.uploadEvidence;
+              const recPurpose =
+                issue.status === 'rework_required'
+                  ? 'rework'
+                  : issue.status === 'in_progress'
+                  ? 'continue_work'
+                  : 'start_work';
+
+              if (
+                mode === 'enforcement' ||
+                issueVisitCompliance.hasConflictingActiveVisit ||
+                issueVisitCompliance.summary?.hasPendingExceptionReview ||
+                issueVisitCompliance.summary?.hasRejectedExceptionReview
+              ) {
                 setEnforcementState({
                   visible: true,
-                  action: 'upload_evidence',
-                  decision: dec,
+                  action: phase === 'pre_work' ? 'start_work' : 'upload_evidence',
+                  decision: phase === 'pre_work' ? startDec : uploadDec,
                 });
-              } else {
-                siteVisitRef.current?.openCheckInModal({
-                  recommendedPurpose: issue.status === 'rework_required' ? 'rework' : 'start_work',
-                  contextMessage:
-                    'Please check in at the issue location before attaching photographic evidence to this checklist item.',
-                });
+                return;
               }
+
+              if (
+                mode === 'change_purpose' ||
+                (issueVisitCompliance.summary?.hasActiveVisit && uploadDec.requiresPurposeChange)
+              ) {
+                siteVisitRef.current?.openChangePurposeModal({
+                  recommendedPurpose: uploadDec.recommendedPurpose ?? recPurpose,
+                  contextMessage: reasonMessage,
+                });
+                return;
+              }
+
+              siteVisitRef.current?.openCheckInModal({
+                recommendedPurpose: recPurpose,
+                contextMessage: reasonMessage,
+              });
             }}
           />
         )}
@@ -2780,6 +2822,31 @@ export default function FieldIssueDetailScreen() {
           onRequireWorkCheckIn={() => {
             setShowWorkFlow(false);
             const uploadDecision = issueVisitCompliance?.actions.uploadEvidence;
+            if (
+              uploadDecision?.allowed &&
+              issueChecklistData?.compliance &&
+              !issueChecklistData.compliance.canUploadEvidence
+            ) {
+              Alert.alert(
+                'Work Checklist Gate',
+                issueChecklistData.compliance.blockingReasons?.[0] ||
+                  'Unit Officer checklist approval and pre-work gates are required before uploading field verification evidence.'
+              );
+              return;
+            }
+            if (
+              uploadDecision &&
+              !uploadDecision.allowed &&
+              !uploadDecision.requiresCheckIn &&
+              !uploadDecision.requiresPurposeChange
+            ) {
+              setEnforcementState({
+                visible: true,
+                action: issue.status === 'rework_required' ? 'reupload_evidence' : 'upload_evidence',
+                decision: uploadDecision,
+              });
+              return;
+            }
             const recPurpose =
               uploadDecision?.recommendedPurpose ??
               (issue.status === 'rework_required' ? 'rework' : 'continue_work');
@@ -2820,11 +2887,21 @@ export default function FieldIssueDetailScreen() {
         decision={enforcementState.decision}
         issueCode={issue.issueCode}
         isRework={issue.status === 'rework_required'}
+        hasActiveSiteVisit={Boolean(issueVisitCompliance?.summary?.hasActiveVisit)}
+        canStartWorkNow={Boolean(
+          issue.status === 'assigned' &&
+            issueVisitCompliance?.actions.startWork.allowed &&
+            (issueChecklistData?.compliance?.canStartWork ?? true)
+        )}
+        onStartWorkNow={() => {
+          setEnforcementState((prev) => ({ ...prev, visible: false }));
+          setShowStartWorkConfirm(true);
+        }}
         activeVisitPurposeLabel={
-          issueVisitCompliance?.activeVisit
+          issueVisitCompliance?.summary?.activeVisitPurpose
             ? getVisitPurposeLabel(
-                issueVisitCompliance.activeVisit.visitPurpose,
-                issueVisitCompliance.activeVisit.customPurpose
+                issueVisitCompliance.summary.activeVisitPurpose,
+                issueVisitCompliance.summary.activeVisitCustomPurpose ?? undefined
               )
             : null
         }

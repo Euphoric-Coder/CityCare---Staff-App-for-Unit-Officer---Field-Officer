@@ -28,7 +28,7 @@ import {
 import {
   PreparedEvidenceImage,
   captureEvidenceFromCamera,
-  pickEvidenceFromGallery,
+  pickMultipleEvidenceFromGallery,
 } from 'lib/evidenceMedia';
 
 export interface SelectedExistingLibraryItem {
@@ -58,6 +58,10 @@ interface IssueEvidencePickerModalProps {
   allowCaptionInput?: boolean;
   onClose: () => void;
   onSelectCapturedImage: (prepared: PreparedEvidenceImage, caption?: string) => Promise<void> | void;
+  onSelectCapturedImages?: (
+    preparedList: PreparedEvidenceImage[],
+    caption?: string
+  ) => Promise<void> | void;
   onSelectExistingItems: (items: SelectedExistingLibraryItem[]) => Promise<void> | void;
 }
 
@@ -86,6 +90,7 @@ export default function IssueEvidencePickerModal({
   allowCaptionInput = true,
   onClose,
   onSelectCapturedImage,
+  onSelectCapturedImages,
   onSelectExistingItems,
 }: IssueEvidencePickerModalProps) {
   const isDark = useColorScheme() === 'dark';
@@ -131,15 +136,35 @@ export default function IssueEvidencePickerModal({
   const handleCapture = async (mode: 'camera' | 'gallery') => {
     setBusy(true);
     try {
-      const prepared =
-        mode === 'camera' ? await captureEvidenceFromCamera() : await pickEvidenceFromGallery();
-      if (!prepared) {
+      const finalCaption = caption.trim() || undefined;
+      if (mode === 'camera') {
+        const prepared = await captureEvidenceFromCamera();
+        if (!prepared) {
+          setBusy(false);
+          return;
+        }
+        resetAndClose();
+        if (onSelectCapturedImages) {
+          await onSelectCapturedImages([prepared], finalCaption);
+        } else {
+          await onSelectCapturedImage(prepared, finalCaption);
+        }
+        return;
+      }
+
+      const galleryList = await pickMultipleEvidenceFromGallery(maxSelectable);
+      if (galleryList.length === 0) {
         setBusy(false);
         return;
       }
-      const finalCaption = caption.trim() || undefined;
       resetAndClose();
-      await onSelectCapturedImage(prepared, finalCaption);
+      if (onSelectCapturedImages) {
+        await onSelectCapturedImages(galleryList, finalCaption);
+      } else {
+        for (const prepared of galleryList) {
+          await onSelectCapturedImage(prepared, finalCaption);
+        }
+      }
     } catch (err: any) {
       Alert.alert(
         mode === 'camera' ? 'Camera Unavailable' : 'Gallery Unavailable',
@@ -268,7 +293,9 @@ export default function IssueEvidencePickerModal({
                     Choose from Gallery
                   </Text>
                   <Text className="text-[12px] text-slate-500 dark:text-slate-400">
-                    Select from device photo library
+                    {maxSelectable > 1
+                      ? `Select up to ${maxSelectable} photos from device library`
+                      : 'Select from device photo library'}
                   </Text>
                 </View>
                 <ChevronRight size={16} color="#94A3B8" />

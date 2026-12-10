@@ -99,27 +99,41 @@ export async function captureEvidenceFromCamera(): Promise<PreparedEvidenceImage
   );
 }
 
-export async function pickEvidenceFromGallery(): Promise<PreparedEvidenceImage | null> {
+export async function pickMultipleEvidenceFromGallery(
+  maxCount = 5
+): Promise<PreparedEvidenceImage[]> {
   const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (status !== 'granted') {
     throw new Error('Photo library permission is required to choose evidence photographs.');
   }
 
+  const clampedLimit = Math.max(1, maxCount);
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ImagePicker.MediaTypeOptions.Images,
     allowsEditing: false,
+    allowsMultipleSelection: clampedLimit > 1,
+    selectionLimit: clampedLimit,
     quality: 0.85,
   });
 
-  if (result.canceled || !result.assets?.[0]) {
-    return null;
+  if (result.canceled || !result.assets?.length) {
+    return [];
   }
 
-  const asset = result.assets[0];
-  return compressAndValidateEvidenceImage(
-    asset.uri,
-    'gallery',
-    asset.mimeType ?? 'image/jpeg',
-    asset.fileSize ?? null
-  );
+  const prepared: PreparedEvidenceImage[] = [];
+  for (const asset of result.assets.slice(0, clampedLimit)) {
+    const item = await compressAndValidateEvidenceImage(
+      asset.uri,
+      'gallery',
+      asset.mimeType ?? 'image/jpeg',
+      asset.fileSize ?? null
+    );
+    prepared.push(item);
+  }
+  return prepared;
+}
+
+export async function pickEvidenceFromGallery(): Promise<PreparedEvidenceImage | null> {
+  const items = await pickMultipleEvidenceFromGallery(1);
+  return items[0] ?? null;
 }

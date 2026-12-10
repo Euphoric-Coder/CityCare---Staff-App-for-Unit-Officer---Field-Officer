@@ -106,18 +106,26 @@ export default function FullScreenImagePreviewModal({
   const confirmRemove = () => {
     if (!onRemove) return;
     Alert.alert(
-      'Remove Photograph',
-      'Remove this photograph from the checklist item? Shared references in other items or verification records are preserved.',
+      'Delete Photograph',
+      'Remove this photograph from the checklist item? If it is not linked elsewhere, it will also be permanently deleted from Convex storage.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Remove',
+          text: 'Delete',
           style: 'destructive',
           onPress: async () => {
             setBusy(true);
             try {
               await onRemove();
               onClose();
+            } catch (err: any) {
+              Alert.alert(
+                'Cannot Delete Photo',
+                String(err?.data ?? err?.message ?? 'Failed to delete photograph.').replace(
+                  /^ConvexError:\s*/i,
+                  ''
+                )
+              );
             } finally {
               setBusy(false);
             }

@@ -1154,3 +1154,430 @@ test('V2.3.1 Pre-work checklist photo capture works once checked in even before 
     /In Progress|Reopened|Rework Required|work visit/i
   );
 });
+
+test('V2.3.2 Multi-photo Before/After verification, bulk existing reuse, partial failure retry, limits, rework & UO review', async () => {
+  const db = new InMemoryChecklistDb();
+  seedCoreActors(db);
+
+  const issueId = db.seed('issues', 'iss_v232', {
+    issueCode: 'RD-2026-232',
+    title: 'Multi-lane road sinkhole rectification',
+    description: 'Deep asphalt failure near bus stop.',
+    category: 'road',
+    department: 'road',
+    city: 'AlphaCity',
+    priority: 'high',
+    status: 'verified',
+    reportedBy: 'user_citizen',
+    assignedUnitOfficer: 'user_uo_1',
+    assignedFieldOfficer: null,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    workCycle: 1,
+    reopenCount: 0,
+    isReopened: false,
+    beforePhotos: [],
+    afterPhotos: [],
+  });
+
+  // Unrelated issue for cross-issue linking guard
+  const foreignIssueId = db.seed('issues', 'iss_v232_foreign', {
+    issueCode: 'RD-2026-777',
+    title: 'Foreign issue',
+    category: 'road',
+    city: 'AlphaCity',
+    status: 'in_progress',
+    assignedFieldOfficer: 'user_fo_2',
+    workCycle: 1,
+  });
+  db.seed('_storage', 'v232_foreign_s1', { contentType: 'image/jpeg', size: 12000 });
+  db.seed('issueEvidence', 'v232_foreign_ev', {
+    issueId: foreignIssueId,
+    visitId: 'v_f_1',
+    fieldOfficerId: 'fo_2',
+    fieldOfficerUserId: 'user_fo_2',
+    workCycle: 1,
+    evidenceType: 'before',
+    storageId: 'v232_foreign_s1',
+    uploadStatus: 'attached',
+    authorizedAt: Date.now(),
+    expiresAt: Date.now() + 60000,
+    retryCount: 0,
+  });
+
+  const draft = await handlerOf(workChecklists.createChecklistFromTemplate)(makeCtx(db), {
+    userId: 'user_uo_1',
+    issueId,
+  });
+  const approved = await handlerOf(workChecklists.approveIssueChecklist)(makeCtx(db), {
+    userId: 'user_uo_1',
+    checklistId: draft._id,
+  });
+  await handlerOf(unitOfficers.assignIssueToFieldOfficer)(makeCtx(db), {
+    issueId,
+    fieldOfficerId: 'fo_1',
+    assignedBy: 'user_uo_1',
+    issueTitle: 'Multi-lane road sinkhole rectification',
+    issueCode: 'RD-2026-232',
+    isReassign: false,
+  });
+
+  // 1. Out-of-proximity check-in requires UO approval before bulk or upload evidence
+  const excCheckIn = await handlerOf(fieldVisits.requestLocationException)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    reason: 'Road barricaded from outer lane perimeter',
+    latitude: 22.585,
+    longitude: 88.375,
+    accuracy: 10,
+    visitPurpose: 'start_work',
+  });
+  assert.equal(excCheckIn.verificationStatus, 'requires_review');
+
+  await assert.rejects(
+    handlerOf(fieldOfficers.startWork)(makeCtx(db), {
+      issueId,
+      userId: 'user_fo_1',
+    }),
+    /exception|pending|Unit Officer/i
+  );
+
+  // UO approves location exception -> completes pre-work gate & starts work
+  await handlerOf(fieldVisits.reviewVisitException)(makeCtx(db), {
+    userId: 'user_uo_1',
+    visitId: excCheckIn.visitId,
+    decision: 'approved',
+    notes: 'Confirmed perimeter barricade restriction.',
+    targetEvent: 'check_in',
+  });
+
+  const preGates = approved.items.filter((i: any) => i.phase === 'pre_work' && i.startWorkGate);
+  for (const preGate of preGates) {
+    await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: preGate.itemId,
+      status: 'completed',
+      completionNotes: 'Perimeter cones and hazard checks completed.',
+    });
+  }
+  await handlerOf(fieldOfficers.startWork)(makeCtx(db), {
+    issueId,
+    userId: 'user_fo_1',
+  });
+
+  // 2. Attach multiple checklist-specific photos (2 before + 2 after) & test checklist limit (5)
+  const chkBeforeItem = approved.items.find((i: any) => i.evidenceRequirement === 'before_photo');
+  const chkAfterItems = approved.items.filter((i: any) => i.evidenceRequirement === 'after_photo');
+  assert.ok(chkBeforeItem && chkAfterItems.length >= 1);
+
+  for (const [idx, sid] of ['v232_chk_b1', 'v232_chk_b2'].entries()) {
+    const auth = await handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: chkBeforeItem.itemId,
+      evidenceSource: idx === 0 ? 'camera' : 'gallery',
+    });
+    db.seed('_storage', sid, { contentType: 'image/jpeg', size: 24000 });
+    await handlerOf(workChecklists.attachChecklistUploadedEvidence)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: chkBeforeItem.itemId,
+      evidenceId: auth.evidenceId,
+      storageId: sid,
+    });
+  }
+  for (const sid of ['v232_chk_a1', 'v232_chk_a2']) {
+    const auth = await handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: chkAfterItems[0].itemId,
+      evidenceSource: 'camera',
+    });
+    db.seed('_storage', sid, { contentType: 'image/jpeg', size: 26000 });
+    await handlerOf(workChecklists.attachChecklistUploadedEvidence)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: chkAfterItems[0].itemId,
+      evidenceId: auth.evidenceId,
+      storageId: sid,
+    });
+  }
+
+  // Complete all mandatory checklist tasks
+  await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: chkBeforeItem.itemId,
+    status: 'completed',
+  });
+  for (const ai of chkAfterItems) {
+    if (ai.itemId !== chkAfterItems[0].itemId) {
+      await handlerOf(workChecklists.linkExistingEvidenceToChecklistItem)(makeCtx(db), {
+        userId: 'user_fo_1',
+        checklistId: approved._id,
+        itemId: ai.itemId,
+        storageIds: ['v232_chk_a1', 'v232_chk_a2'],
+      });
+    }
+    await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+      userId: 'user_fo_1',
+      checklistId: approved._id,
+      itemId: ai.itemId,
+      status: 'completed',
+    });
+  }
+
+  // 3. Test paginated getIssueEvidenceLibrary
+  const page1 = await handlerOf(workChecklists.getIssueEvidenceLibrary)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    targetUsage: 'verification_before',
+    offset: 0,
+    limit: 2,
+  });
+  assert.equal(page1.items.length, 2);
+  assert.equal(page1.totalCount, 4);
+  assert.equal(page1.hasMore, true);
+
+  // 4. Bulk select 2 checklist Before photos + combine with 1 gallery & 1 consecutive camera Before photo (4 total, append without replacing!)
+  const bulkBefore = await handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(
+    makeCtx(db),
+    {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'before',
+      storageIds: ['v232_chk_b1', 'v232_chk_b2'],
+      coordinates: { latitude: 22.5726, longitude: 88.3639 },
+    }
+  );
+  assert.equal(bulkBefore.totalInSection, 2);
+
+  // Partial batch upload + retry recovery for Gallery + Camera Before photos
+  const authBeforeGal = await handlerOf(fieldOfficers.authorizeResolutionUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    evidenceType: 'before',
+    evidenceSource: 'gallery',
+  });
+  const authBeforeCam = await handlerOf(fieldOfficers.authorizeResolutionUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    evidenceType: 'before',
+    evidenceSource: 'camera',
+  });
+  db.seed('_storage', 'v232_ver_b_gal', { contentType: 'image/jpeg', size: 21000 });
+  await handlerOf(fieldOfficers.attachResolutionEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    evidenceId: authBeforeGal.evidenceId,
+    storageId: 'v232_ver_b_gal',
+  });
+  // Retry second failed upload idempotently using retryResolutionUploadUrl without restarting first!
+  const retryCam = await handlerOf(fieldOfficers.retryResolutionUploadUrl)(makeCtx(db), {
+    userId: 'user_fo_1',
+    evidenceId: authBeforeCam.evidenceId,
+  });
+  assert.equal(retryCam.retryCount, 1);
+  db.seed('_storage', 'v232_ver_b_cam', { contentType: 'image/jpeg', size: 22000 });
+  await handlerOf(fieldOfficers.attachResolutionEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    evidenceId: authBeforeCam.evidenceId,
+    storageId: 'v232_ver_b_cam',
+  });
+
+  // Guard checks: duplicate selection, cross-issue reuse, contradictory before->after reuse rejected!
+  await assert.rejects(
+    handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'before',
+      storageIds: ['v232_chk_b1'],
+    }),
+    /Already attached/i
+  );
+  await assert.rejects(
+    handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'before',
+      storageIds: ['v232_foreign_s1'],
+    }),
+    /does not belong to this issue/i
+  );
+  await assert.rejects(
+    handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'after',
+      storageIds: ['v232_chk_b1'],
+    }),
+    /both Before and After/i
+  );
+
+  // Combine 2 After checklist photos + 1 new After camera photo (3 total)
+  await handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    role: 'after',
+    storageIds: ['v232_chk_a1', 'v232_chk_a2'],
+    coordinates: { latitude: 22.5726, longitude: 88.3639 },
+  });
+  const authAfterCam = await handlerOf(fieldOfficers.authorizeResolutionUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    evidenceType: 'after',
+    evidenceSource: 'camera',
+  });
+  db.seed('_storage', 'v232_ver_a_cam', { contentType: 'image/jpeg', size: 28000 });
+  await handlerOf(fieldOfficers.attachResolutionEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    evidenceId: authAfterCam.evidenceId,
+    storageId: 'v232_ver_a_cam',
+  });
+
+  // Remove 1 checklist-linked photo ('v232_chk_b2') and 1 direct upload ('v232_ver_b_gal') from draft:
+  // shared checklist storage MUST stay intact, direct unshared storage MUST be deleted!
+  const draftRem = await handlerOf(fieldOfficers.removeVerificationDraftEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    role: 'before',
+    storageIds: ['v232_chk_b2', 'v232_ver_b_gal'],
+  });
+  assert.equal(draftRem.remainingCount, 2); // v232_chk_b1 + v232_ver_b_cam kept!
+  assert.ok(await db.get('v232_chk_b2')); // preserved for checklist item
+  assert.equal(await db.get('v232_ver_b_gal'), null); // unshared verification file deleted from storage
+  assert.ok(draftRem.deletedStorageIds.includes('v232_ver_b_gal'));
+
+  // Enforce 10-photo limit on submission & draft
+  const tooMany = Array.from({ length: 11 }, (_, i) => `v232_extra_${i}`);
+  await assert.rejects(
+    handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'after',
+      storageIds: tooMany,
+    }),
+    /more after-work photograph|Maximum/i
+  );
+
+  // Hydrate draft check via getIssueById
+  const foIssue = await handlerOf(fieldOfficers.getIssueById)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+  });
+  assert.equal(foIssue.verificationDraft.beforePhotos.length, 2);
+  assert.equal(foIssue.verificationDraft.afterPhotos.length, 3);
+  assert.equal(foIssue.verificationDraft.beforePhotoMeta.length, 2);
+
+  // 5. Check out Work Completed & submit multi-photo resolution
+  await handlerOf(fieldVisits.checkOutFromIssue)(makeCtx(db), {
+    userId: 'user_fo_1',
+    visitId: excCheckIn.visitId,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    accuracy: 10,
+    visitOutcome: 'work_completed',
+    checkOutNotes: 'Completed sinkhole repair with multi-angle verification.',
+  });
+
+  // Duplicate IDs rejected at submission
+  await assert.rejects(
+    handlerOf(fieldOfficers.submitFieldOfficerWork)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      beforePhotos: ['v232_chk_b1', 'v232_chk_b1'],
+      afterPhotos: ['v232_chk_a1'],
+      beforeLocation: { latitude: 22.5726, longitude: 88.3639 },
+      afterLocation: { latitude: 22.5726, longitude: 88.3639 },
+      notes: 'Excavated, compacted base aggregate, and restored asphalt level smoothly.',
+      fieldOfficerId: 'user_fo_1',
+    }),
+    /Duplicate/i
+  );
+
+  await handlerOf(fieldOfficers.submitFieldOfficerWork)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    beforePhotos: ['v232_chk_b1', 'v232_ver_b_cam'],
+    afterPhotos: ['v232_chk_a1', 'v232_chk_a2', 'v232_ver_a_cam'],
+    beforeLocation: { latitude: 22.5726, longitude: 88.3639 },
+    afterLocation: { latitude: 22.5726, longitude: 88.3639 },
+    notes: 'Excavated sinkhole cavity, compacted base aggregate, and sealed asphalt surface.',
+    fieldOfficerId: 'user_fo_1',
+  });
+
+  // 6. Verify Unit Officer sees all multi-photo Before/After URLs & provenance
+  const uoView = await handlerOf(unitOfficers.getIssueById)(makeCtx(db), {
+    userId: 'user_uo_1',
+    issueId,
+  });
+  assert.equal(uoView.beforePhotos.length, 2);
+  assert.equal(uoView.afterPhotos.length, 3);
+  assert.equal(uoView.verificationEvidenceProvenance.length, 5);
+
+  // 7. Rework cycle: UO requests rework for Photo Quality -> prior After photos cannot satisfy new rework After!
+  await handlerOf(unitOfficers.requestRework)(makeCtx(db), {
+    issueId,
+    updatedBy: 'user_uo_1',
+    unitOfficerName: 'UO Alpha',
+    note: 'Please submit clearer daylight After photos showing full road surface leveling.',
+    reasons: ['photo'],
+  });
+  const reworkChecklist = await handlerOf(workChecklists.getIssueChecklist)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+  });
+  await db.patch(excCheckIn.visitId, {
+    checkInTime: Date.now() - 60_000,
+    createdAt: Date.now() - 60_000,
+  });
+  const reworkVisit = await handlerOf(fieldVisits.checkInToIssue)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    accuracy: 10,
+    visitPurpose: 'rework',
+  });
+  await handlerOf(workChecklists.approveIssueChecklist)(makeCtx(db), {
+    userId: 'user_uo_1',
+    checklistId: reworkChecklist.checklist._id,
+  });
+  const reworkPreGate = reworkChecklist.checklist.items.find(
+    (i: any) => i.phase === 'pre_work' && i.startWorkGate
+  );
+  await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: reworkChecklist.checklist._id,
+    itemId: reworkPreGate.itemId,
+    status: 'completed',
+    completionNotes: 'Area barricaded for rework photography.',
+  });
+
+  // Prior Cycle #1 After photo must be rejected as rework After evidence when rework reason is photo quality
+  await assert.rejects(
+    handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'after',
+      storageIds: ['v232_ver_a_cam'],
+    }),
+    /newly captured After evidence/i
+  );
+
+  // Prior Cycle #1 Before photo CAN be carried forward as Before evidence during rework
+  const reworkBefore = await handlerOf(fieldOfficers.selectMultipleExistingEvidenceForVerification)(
+    makeCtx(db),
+    {
+      userId: 'user_fo_1',
+      issueId,
+      role: 'before',
+      storageIds: ['v232_chk_b1'],
+    }
+  );
+  assert.equal(reworkBefore.added[0].evidenceSource, 'rework_carry_forward');
+  assert.ok(reworkVisit.visitId);
+});

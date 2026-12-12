@@ -122,6 +122,12 @@ export const WORK_CHECKLIST_POLICY = {
   REQUIRES_MANDATORY_COMPLETION_FOR_SUBMISSION: true,
   ALLOW_POST_APPROVAL_AMENDMENT: true,
   DEFAULT_MAX_PHOTOS_PER_ITEM: 5,
+  MAX_VERIFICATION_BEFORE_PHOTOS: 10,
+  MAX_VERIFICATION_AFTER_PHOTOS: 10,
+  MAX_CONSECUTIVE_CAMERA_CAPTURES: 10,
+  MAX_BATCH_EVIDENCE_SELECTION: 10,
+  MAX_CONCURRENT_EVIDENCE_UPLOADS: 2,
+  EVIDENCE_LIBRARY_DEFAULT_LIMIT: 50,
   MAX_EVIDENCE_CAPTION_LENGTH: 160,
   MAX_EVIDENCE_FILE_SIZE_BYTES: 8 * 1024 * 1024,
   ALLOWED_EVIDENCE_MIME_TYPES: [
@@ -1005,7 +1011,13 @@ export function validateEvidenceReuseEligibility(params: {
   };
 }): { eligible: boolean; reason?: string; isHistoricalCarryForward?: boolean } {
   const { candidate, targetIssueId, targetWorkCycle, isReworkCycle } = params;
-  const maxPhotos = params.maxPhotos ?? WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM;
+  const maxPhotos =
+    params.maxPhotos ??
+    (params.targetUsage === 'checklist_item'
+      ? WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM
+      : params.targetUsage === 'verification_before'
+      ? WORK_CHECKLIST_POLICY.MAX_VERIFICATION_BEFORE_PHOTOS
+      : WORK_CHECKLIST_POLICY.MAX_VERIFICATION_AFTER_PHOTOS);
 
   if (String(candidate.issueId) !== String(targetIssueId)) {
     return { eligible: false, reason: 'Photograph belongs to a different issue.' };

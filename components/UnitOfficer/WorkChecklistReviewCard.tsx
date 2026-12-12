@@ -89,7 +89,10 @@ export default function WorkChecklistReviewCard({
   // N/A review modal state
   const [naDecisionTarget, setNaDecisionTarget] = useState<IssueChecklistItemRecord | null>(null);
   const [naReviewNote, setNaReviewNote] = useState('');
-  const [previewMeta, setPreviewMeta] = useState<PreviewImageMeta | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    images: PreviewImageMeta[];
+    initialIndex: number;
+  } | null>(null);
 
   const data = useQuery(
     api.workChecklists.getIssueChecklist,
@@ -825,20 +828,29 @@ export default function WorkChecklistReviewCard({
                                 <TouchableOpacity
                                   key={String(att._id)}
                                   activeOpacity={0.85}
-                                  onPress={() =>
-                                    att.imageUrl &&
-                                    setPreviewMeta({
-                                      uri: att.imageUrl,
-                                      label: item.title,
-                                      evidenceSource: att.evidenceSource,
-                                      evidenceType: att.evidenceType,
-                                      uploadedAt: att.uploadedAt,
-                                      visitPurpose: att.visitPurpose,
-                                      checklistItemTitle: item.title,
-                                      caption: att.caption,
-                                      workCycle: att.workCycle,
-                                    })
-                                  }
+                                  onPress={() => {
+                                    const viewables: PreviewImageMeta[] = attachedList
+                                      .filter((a: any) => Boolean(a.imageUrl))
+                                      .map((a: any) => ({
+                                        uri: a.imageUrl as string,
+                                        storageId: String(a.storageId),
+                                        label: item.title,
+                                        evidenceSource: a.evidenceSource,
+                                        evidenceType: a.evidenceType,
+                                        uploadedAt: a.uploadedAt,
+                                        visitPurpose: a.visitPurpose,
+                                        checklistItemTitle: item.title,
+                                        caption: a.caption,
+                                        isReusedReference: Boolean(a.isReusedReference),
+                                        workCycle: a.workCycle,
+                                      }));
+                                    const idx = viewables.findIndex(
+                                      (v) => v.storageId === String(att.storageId)
+                                    );
+                                    if (idx >= 0) {
+                                      setPreviewState({ images: viewables, initialIndex: idx });
+                                    }
+                                  }}
                                   style={{
                                     width: 48,
                                     height: 48,
@@ -1235,11 +1247,12 @@ export default function WorkChecklistReviewCard({
       </Modal>
 
       <FullScreenImagePreviewModal
-        visible={Boolean(previewMeta)}
-        image={previewMeta}
+        visible={Boolean(previewState)}
+        images={previewState?.images ?? []}
+        initialIndex={previewState?.initialIndex ?? 0}
         canEditCaption={false}
         canRemove={false}
-        onClose={() => setPreviewMeta(null)}
+        onClose={() => setPreviewState(null)}
       />
     </View>
   );

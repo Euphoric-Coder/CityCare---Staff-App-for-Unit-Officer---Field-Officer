@@ -11,27 +11,17 @@ import {
   useColorScheme,
   StyleSheet,
   ScrollView,
-  KeyboardAvoidingView,
   Modal,
   Pressable,
-  Dimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import Animated, {
-  FadeIn,
-  FadeInDown,
-  FadeInUp,
-  ZoomIn,
-  LinearTransition,
-} from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInUp, ZoomIn } from 'react-native-reanimated';
 import {
   CircleCheck as CheckCircle,
   XCircle,
-  X,
   MapPin,
   Navigation,
   Camera,
-  Clock,
   TriangleAlert as AlertTriangle,
   ChevronRight,
   RotateCcw,
@@ -41,14 +31,13 @@ import {
   Locate,
   CheckCheck,
   Map as MapIcon,
-  Timer,
   AlertCircle,
   Sparkles,
   Square,
   CheckSquare,
   ZoomIn as ZoomInIcon,
 } from 'lucide-react-native';
-import { Issue, IssueUpdate, MappedIssue } from 'lib/types';
+import { Issue, MappedIssue } from 'lib/types';
 import { useUser } from 'context/UserContext';
 import { Id } from 'convex/_generated/dataModel';
 import { api } from 'convex/_generated/api';
@@ -57,6 +46,9 @@ import SiteVisitHistorySection, { SiteVisitHistoryItem } from 'components/SiteVi
 import SiteVisitComplianceCard, {
   SiteVisitComplianceSummaryPayload,
 } from 'components/UnitOfficer/SiteVisitComplianceCard';
+import FullScreenImagePreviewModal, {
+  PreviewImageMeta,
+} from 'components/FieldOfficer/FullScreenImagePreviewModal';
 
 function haversineDistanceMetres(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371000;
@@ -73,18 +65,6 @@ const THRESHOLD_METRES = 300;
 
 function formatCoords(lat: number, lon: number) {
   return `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
-}
-
-function formatTimestamp(iso: any) {
-  if (!iso) return 'N/A';
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return 'Time Unknown';
-  return d.toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
 }
 
 function openMapLink(lat: number, lon: number, label: string) {
@@ -517,7 +497,10 @@ export default function UOVerificationPanel({
   const [selectedReasons, setSelectedReasons] = useState<string[]>([]);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [showReworkModal, setShowReworkModal] = useState(false);
-  const [previewImage, setPreviewImage] = useState<{ uri: string; label: string } | null>(null);
+  const [previewCarousel, setPreviewCarousel] = useState<{
+    images: PreviewImageMeta[];
+    initialIndex: number;
+  } | null>(null);
 
   const hasBeforeLocation = !!issue.beforeLocation;
   const hasAfterLocation = !!issue.afterLocation;
@@ -799,104 +782,213 @@ export default function UOVerificationPanel({
                   </Text>
                 </View>
               </View>
-              <View className="flex-col gap-3">
-                {issue.beforePhotos.slice(0, 1).map((uri, i) => (
-                  <TouchableOpacity
-                    key={`b-${i}`}
-                    activeOpacity={0.85}
-                    onPress={() => setPreviewImage({ uri, label: 'Before' })}>
-                    <View
-                      className="relative flex-1 overflow-hidden rounded-[20px]"
-                      style={{ borderWidth: 1, borderColor: isDark ? '#1E293B' : '#E2E8F0' }}>
-                      <Image
-                        source={{ uri }}
-                        style={{
-                          width: '100%',
-                          height: 180,
-                          backgroundColor: isDark ? '#1E293B' : '#F1F5F9',
-                        }}
-                        resizeMode="cover"
-                      />
-                      <LinearGradient
-                        colors={['transparent', 'rgba(0,0,0,0.75)']}
-                        style={StyleSheet.absoluteFill}
-                        start={{ x: 0.5, y: 0.4 }}
-                        end={{ x: 0.5, y: 1 }}
-                      />
-                      <View
-                        style={{
-                          position: 'absolute',
-                          bottom: 12,
-                          left: 12,
-                          right: 12,
-                          flexDirection: 'row',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <View className="h-5 w-5 items-center justify-center rounded-md bg-white/20">
-                            <Camera color="#FFF" size={10} strokeWidth={3} />
-                          </View>
-                          <Text className="text-[10px] font-black uppercase tracking-[1.5px] text-white/80">
-                            Before
+              {/* Visual Evidence (Multi-Photo Before & After Galleries) */}
+              {(() => {
+                const provList: any[] = Array.isArray(checklistData?.verificationEvidenceProvenance)
+                  ? checklistData.verificationEvidenceProvenance
+                  : [];
+
+                const buildSectionGallery = (
+                  urls: string[],
+                  ids: string[] | undefined,
+                  role: 'before' | 'after'
+                ): PreviewImageMeta[] => {
+                  const roleProvs = provList.filter((p) => p.role === role);
+                  const seen = new Set<string>();
+                  const result: PreviewImageMeta[] = [];
+
+                  urls.forEach((uri, idx) => {
+                    if (!uri) return;
+                    const sid = ids?.[idx] ? String(ids[idx]) : undefined;
+                    const key = sid || uri;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+
+                    const prov =
+                      (sid ? roleProvs.find((p) => String(p.storageId) === sid) : undefined) ??
+                      roleProvs[idx];
+
+                    result.push({
+                      uri,
+                      storageId: sid,
+                      label: role === 'before' ? 'Before Work' : 'After Work',
+                      evidenceType: role,
+                      evidenceSource: prov?.evidenceSource ?? 'camera',
+                      checklistItemTitle: prov?.checklistItemTitle,
+                      caption: prov?.caption,
+                      uploadedAt: prov?.uploadedAt,
+                      isReusedReference: Boolean(prov?.isReusedReference),
+                      workCycle: prov?.workCycle,
+                    });
+                  });
+                  return result;
+                };
+
+                const beforeGallery = buildSectionGallery(
+                  issue.beforePhotos ?? [],
+                  issue.beforePhotosId,
+                  'before'
+                );
+                const afterGallery = buildSectionGallery(
+                  issue.afterPhotos ?? [],
+                  issue.afterPhotosId,
+                  'after'
+                );
+
+                const openGalleryPreview = (list: PreviewImageMeta[], index: number) => {
+                  setPreviewCarousel({ images: list, initialIndex: index });
+                };
+
+                return (
+                  <View className="flex-col gap-4">
+                    {beforeGallery.length > 0 && (
+                      <View className="gap-2">
+                        <View className="flex-row items-center justify-between">
+                          <Text className="text-[11px] font-black uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                            Before Work ({beforeGallery.length})
                           </Text>
                         </View>
-                        <View className="h-7 w-7 items-center justify-center rounded-full bg-white/20">
-                          <ZoomInIcon color="#FFF" size={14} strokeWidth={2.5} />
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          {beforeGallery.map((photo, i) => (
+                            <TouchableOpacity
+                              key={`b-${photo.storageId ?? i}`}
+                              activeOpacity={0.85}
+                              onPress={() => openGalleryPreview(beforeGallery, i)}
+                              style={{
+                                width: beforeGallery.length === 1 ? '100%' : '48.5%',
+                                height: beforeGallery.length === 1 ? 180 : 120,
+                                borderRadius: 16,
+                                overflow: 'hidden',
+                                borderWidth: 1,
+                                borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                                position: 'relative',
+                              }}>
+                              <Image
+                                source={{ uri: photo.uri }}
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  backgroundColor: isDark ? '#1E293B' : '#F1F5F9',
+                                }}
+                                resizeMode="cover"
+                              />
+                              <LinearGradient
+                                colors={['transparent', 'rgba(0,0,0,0.72)']}
+                                style={StyleSheet.absoluteFill}
+                                start={{ x: 0.5, y: 0.45 }}
+                                end={{ x: 0.5, y: 1 }}
+                              />
+                              <View
+                                style={{
+                                  position: 'absolute',
+                                  bottom: 8,
+                                  left: 8,
+                                  right: 8,
+                                  flexDirection: 'row',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                }}>
+                                <Text
+                                  numberOfLines={1}
+                                  style={{
+                                    flex: 1,
+                                    fontSize: 9.5,
+                                    fontWeight: '800',
+                                    color: '#FFFFFF',
+                                  }}>
+                                  {photo.isReusedReference
+                                    ? photo.evidenceSource === 'existing_checklist'
+                                      ? 'Reused · Checklist'
+                                      : 'Reused'
+                                    : photo.evidenceSource === 'gallery'
+                                    ? 'Gallery'
+                                    : 'Camera'}
+                                </Text>
+                                <View className="h-6 w-6 items-center justify-center rounded-full bg-white/20">
+                                  <ZoomInIcon color="#FFF" size={12} strokeWidth={2.5} />
+                                </View>
+                              </View>
+                            </TouchableOpacity>
+                          ))}
                         </View>
                       </View>
-                    </View>
-                  </TouchableOpacity>
-                ))}
-                {(issue.afterPhotos ?? []).slice(0, 1).map((uri, i) => (
-                  <TouchableOpacity
-                    key={`a-${i}`}
-                    activeOpacity={0.85}
-                    onPress={() => setPreviewImage({ uri, label: 'Resolved' })}>
-                    <View
-                      className="relative flex-1 overflow-hidden rounded-[20px]"
-                      style={{ borderWidth: 1, borderColor: isDark ? '#1E293B' : '#E2E8F0' }}>
-                      <Image
-                        source={{ uri }}
-                        style={{
-                          width: '100%',
-                          height: 180,
-                          backgroundColor: isDark ? '#1E293B' : '#F1F5F9',
-                        }}
-                        resizeMode="cover"
-                      />
-                      <LinearGradient
-                        colors={['transparent', 'rgba(5,150,105,0.9)']}
-                        style={StyleSheet.absoluteFill}
-                        start={{ x: 0.5, y: 0.35 }}
-                        end={{ x: 0.5, y: 1 }}
-                      />
-                      <View
-                        style={{
-                          position: 'absolute',
-                          bottom: 12,
-                          left: 12,
-                          right: 12,
-                          flexDirection: 'row',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <View className="h-5 w-5 items-center justify-center rounded-md bg-white/25">
-                            <CheckCircle color="#FFF" size={10} strokeWidth={3} />
-                          </View>
-                          <Text className="text-[10px] font-black uppercase tracking-[1.5px] text-white">
-                            Resolved
+                    )}
+
+                    {afterGallery.length > 0 && (
+                      <View className="gap-2">
+                        <View className="flex-row items-center justify-between">
+                          <Text className="text-[11px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                            After Work ({afterGallery.length})
                           </Text>
                         </View>
-                        <View className="h-7 w-7 items-center justify-center rounded-full bg-white/20">
-                          <ZoomInIcon color="#FFF" size={14} strokeWidth={2.5} />
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          {afterGallery.map((photo, i) => (
+                            <TouchableOpacity
+                              key={`a-${photo.storageId ?? i}`}
+                              activeOpacity={0.85}
+                              onPress={() => openGalleryPreview(afterGallery, i)}
+                              style={{
+                                width: afterGallery.length === 1 ? '100%' : '48.5%',
+                                height: afterGallery.length === 1 ? 180 : 120,
+                                borderRadius: 16,
+                                overflow: 'hidden',
+                                borderWidth: 1,
+                                borderColor: isDark ? '#1E293B' : '#E2E8F0',
+                                position: 'relative',
+                              }}>
+                              <Image
+                                source={{ uri: photo.uri }}
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  backgroundColor: isDark ? '#1E293B' : '#F1F5F9',
+                                }}
+                                resizeMode="cover"
+                              />
+                              <LinearGradient
+                                colors={['transparent', 'rgba(5,150,105,0.85)']}
+                                style={StyleSheet.absoluteFill}
+                                start={{ x: 0.5, y: 0.4 }}
+                                end={{ x: 0.5, y: 1 }}
+                              />
+                              <View
+                                style={{
+                                  position: 'absolute',
+                                  bottom: 8,
+                                  left: 8,
+                                  right: 8,
+                                  flexDirection: 'row',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                }}>
+                                <Text
+                                  numberOfLines={1}
+                                  style={{
+                                    flex: 1,
+                                    fontSize: 9.5,
+                                    fontWeight: '800',
+                                    color: '#FFFFFF',
+                                  }}>
+                                  {photo.isReusedReference
+                                    ? photo.evidenceSource === 'existing_checklist'
+                                      ? 'Reused · Checklist'
+                                      : 'Reused'
+                                    : photo.evidenceSource === 'gallery'
+                                    ? 'Gallery'
+                                    : 'Camera'}
+                                </Text>
+                                <View className="h-6 w-6 items-center justify-center rounded-full bg-white/20">
+                                  <ZoomInIcon color="#FFF" size={12} strokeWidth={2.5} />
+                                </View>
+                              </View>
+                            </TouchableOpacity>
+                          ))}
                         </View>
                       </View>
-                    </View>
-                  </TouchableOpacity>
-                ))}
-              </View>
+                    )}
+                  </View>
+                );
+              })()}
             </Animated.View>
           )}
 
@@ -1080,21 +1172,42 @@ export default function UOVerificationPanel({
                     </Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                       <View style={{ flexDirection: 'row', gap: 8 }}>
-                        {Object.entries(checklistData.itemEvidence).flatMap(([itemId, arr]: [string, any]) =>
+                        {Object.entries(checklistData.itemEvidence).flatMap(([, arr]: [string, any]) =>
                           (arr ?? []).map((att: any) => {
-                            const matchedTask = (checklistData.checklist?.items ?? []).find(
-                              (t: any) => t.itemId === itemId
-                            );
                             return (
                               <TouchableOpacity
                                 key={String(att._id)}
-                                onPress={() =>
-                                  att.imageUrl &&
-                                  setPreviewImage({
-                                    uri: att.imageUrl,
-                                    label: `${matchedTask?.title ?? 'Checklist'} (${String(att.evidenceSource).replace(/_/g, ' ')})`,
-                                  })
-                                }
+                                onPress={() => {
+                                  const allEvidence = Object.entries(checklistData.itemEvidence).flatMap(
+                                    ([tid, list]: [string, any]) => {
+                                      const taskObj = (checklistData.checklist?.items ?? []).find(
+                                        (t: any) => t.itemId === tid
+                                      );
+                                      return (list ?? [])
+                                        .filter((e: any) => Boolean(e.imageUrl))
+                                        .map((e: any) => ({
+                                          uri: e.imageUrl as string,
+                                          storageId: String(e.storageId),
+                                          label: taskObj?.title ?? 'Checklist Evidence',
+                                          evidenceSource: e.evidenceSource,
+                                          evidenceType: e.evidenceType,
+                                          checklistItemTitle: taskObj?.title,
+                                          caption: e.caption,
+                                          uploadedAt: e.uploadedAt,
+                                          workCycle: e.workCycle,
+                                        }));
+                                    }
+                                  );
+                                  const idx = allEvidence.findIndex(
+                                    (e) => e.storageId === String(att.storageId)
+                                  );
+                                  if (idx >= 0) {
+                                    setPreviewCarousel({
+                                      images: allEvidence,
+                                      initialIndex: idx,
+                                    });
+                                  }
+                                }}
                                 style={{
                                   width: 58,
                                   height: 58,
@@ -1488,103 +1601,15 @@ export default function UOVerificationPanel({
         </Animated.View>
       )}
 
-      {/* ─── IMAGE PREVIEW MODAL ─── */}
-      <Modal
-        visible={!!previewImage}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPreviewImage(null)}>
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: '#000',
-          }}>
-          {previewImage && (
-            <>
-              <Image
-                source={{ uri: previewImage.uri }}
-                style={{
-                  width: Dimensions.get('window').width,
-                  height: Dimensions.get('window').height,
-                }}
-                resizeMode="contain"
-              />
-
-              {/* Close Button */}
-              <TouchableOpacity
-                onPress={() => setPreviewImage(null)}
-                activeOpacity={0.7}
-                style={{
-                  position: 'absolute',
-                  top: Platform.OS === 'ios' ? 60 : 40,
-                  right: 20,
-                  width: 48,
-                  height: 48,
-                  borderRadius: 24,
-                  backgroundColor: 'rgba(255,255,255,0.15)',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderWidth: 1.5,
-                  borderColor: 'rgba(255,255,255,0.25)',
-                }}>
-                <X color="#FFF" size={24} strokeWidth={2.5} />
-              </TouchableOpacity>
-
-              {/* Label Badge */}
-              <View
-                style={{
-                  position: 'absolute',
-                  bottom: Platform.OS === 'ios' ? 50 : 30,
-                  left: 0,
-                  right: 0,
-                  alignItems: 'center',
-                }}>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 10,
-                    paddingHorizontal: 20,
-                    paddingVertical: 12,
-                    borderRadius: 20,
-                    backgroundColor: 'rgba(0,0,0,0.6)',
-                    borderWidth: 1,
-                    borderColor: 'rgba(255,255,255,0.12)',
-                  }}>
-                  <View
-                    style={{
-                      width: 28,
-                      height: 28,
-                      borderRadius: 10,
-                      backgroundColor:
-                        previewImage.label === 'Before'
-                          ? 'rgba(255,255,255,0.15)'
-                          : 'rgba(16,185,129,0.3)',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}>
-                    {previewImage.label === 'Before' ? (
-                      <Camera color="#FFF" size={14} strokeWidth={2.5} />
-                    ) : (
-                      <CheckCircle color="#34D399" size={14} strokeWidth={2.5} />
-                    )}
-                  </View>
-                  <Text
-                    style={{
-                      fontSize: 14,
-                      fontWeight: '900',
-                      color: '#FFFFFF',
-                      letterSpacing: 1.5,
-                      textTransform: 'uppercase',
-                    }}>
-                    {previewImage.label} Evidence
-                  </Text>
-                </View>
-              </View>
-            </>
-          )}
-        </View>
-      </Modal>
+      {/* ─── FULL SCREEN MULTI-PHOTO CAROUSEL PREVIEW ─── */}
+      <FullScreenImagePreviewModal
+        visible={Boolean(previewCarousel)}
+        images={previewCarousel?.images ?? []}
+        initialIndex={previewCarousel?.initialIndex ?? 0}
+        canEditCaption={false}
+        canRemove={false}
+        onClose={() => setPreviewCarousel(null)}
+      />
 
       {/* ─── LOCATION VERIFICATION MODAL ─── */}
       <Modal

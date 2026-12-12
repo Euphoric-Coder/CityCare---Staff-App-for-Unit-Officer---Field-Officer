@@ -104,9 +104,9 @@ export default function WorkChecklistExecutionCard({
   const [pendingUploads, setPendingUploads] = useState<Record<string, PendingItemUpload>>({});
   const pendingUploadsRef = useRef<Record<string, PendingItemUpload>>({});
   const [previewTarget, setPreviewTarget] = useState<{
-    meta: PreviewImageMeta;
     itemId: string;
-    storageId: string;
+    initialIndex: number;
+    images: PreviewImageMeta[];
   } | null>(null);
 
   const data = useQuery(
@@ -1074,24 +1074,30 @@ export default function WorkChecklistExecutionCard({
                                 <TouchableOpacity
                                   disabled={isDeleting}
                                   activeOpacity={0.85}
-                                  onPress={() =>
-                                    att.imageUrl &&
-                                    setPreviewTarget({
-                                      itemId: item.itemId,
-                                      storageId: sid,
-                                      meta: {
-                                        uri: att.imageUrl,
+                                  onPress={() => {
+                                    const viewables = attachedList
+                                      .filter((a: any) => Boolean(a.imageUrl))
+                                      .map((a: any) => ({
+                                        uri: a.imageUrl as string,
+                                        storageId: String(a.storageId),
                                         label: item.title,
-                                        evidenceSource: att.evidenceSource,
-                                        evidenceType: att.evidenceType,
-                                        uploadedAt: att.uploadedAt,
-                                        visitPurpose: att.visitPurpose,
+                                        evidenceSource: a.evidenceSource,
+                                        evidenceType: a.evidenceType,
+                                        uploadedAt: a.uploadedAt,
+                                        visitPurpose: a.visitPurpose,
                                         checklistItemTitle: item.title,
-                                        caption: att.caption,
-                                        workCycle: att.workCycle,
-                                      },
-                                    })
-                                  }
+                                        caption: a.caption,
+                                        workCycle: a.workCycle,
+                                      }));
+                                    const foundIdx = viewables.findIndex((v) => v.storageId === sid);
+                                    if (foundIdx >= 0) {
+                                      setPreviewTarget({
+                                        itemId: item.itemId,
+                                        initialIndex: foundIdx,
+                                        images: viewables,
+                                      });
+                                    }
+                                  }}
                                   style={{
                                     width: 56,
                                     height: 56,
@@ -1501,33 +1507,46 @@ export default function WorkChecklistExecutionCard({
         }}
       />
 
-      {/* Full Screen Preview + Caption + Confirmation-Guarded Remove */}
+      {/* Full Screen Preview + Carousel + Caption + Confirmation-Guarded Remove */}
       <FullScreenImagePreviewModal
         visible={Boolean(previewTarget)}
-        image={previewTarget?.meta ?? null}
+        images={previewTarget?.images ?? []}
+        initialIndex={previewTarget?.initialIndex ?? 0}
         canEditCaption={!isReadOnly}
         canRemove={!isReadOnly}
         onClose={() => setPreviewTarget(null)}
-        onSaveCaption={async (newCaption) => {
-          if (!userId || !checklist || !previewTarget) return;
+        onSaveCaptionAt={async (idx, itemMeta, newCaption) => {
+          if (!userId || !checklist || !previewTarget || !itemMeta.storageId) return;
           await updateChecklistCaption({
             userId,
             checklistId: checklist._id,
             itemId: previewTarget.itemId,
-            storageId: previewTarget.storageId,
+            storageId: itemMeta.storageId,
             caption: newCaption,
           });
           setPreviewTarget((prev) =>
-            prev ? { ...prev, meta: { ...prev.meta, caption: newCaption } } : null
+            prev
+              ? {
+                  ...prev,
+                  images: prev.images.map((im, i) =>
+                    i === idx ? { ...im, caption: newCaption } : im
+                  ),
+                }
+              : null
           );
         }}
-        onRemove={async () => {
-          if (!userId || !checklist || !previewTarget) return;
+        onRemoveAt={async (idx, itemMeta) => {
+          if (!userId || !checklist || !previewTarget || !itemMeta.storageId) return;
           await removeChecklistEvidence({
             userId,
             checklistId: checklist._id,
             itemId: previewTarget.itemId,
-            storageId: previewTarget.storageId,
+            storageId: itemMeta.storageId,
+          });
+          setPreviewTarget((prev) => {
+            if (!prev) return null;
+            const nextImages = prev.images.filter((_, i) => i !== idx);
+            return nextImages.length > 0 ? { ...prev, images: nextImages } : null;
           });
         }}
       />

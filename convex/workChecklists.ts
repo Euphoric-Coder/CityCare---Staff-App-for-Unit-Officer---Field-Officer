@@ -1893,6 +1893,8 @@ export const getIssueEvidenceLibrary = query({
     targetItemId: v.optional(v.string()),
     existingTargetStorageIds: v.optional(v.array(v.string())),
     contradictoryStorageIds: v.optional(v.array(v.string())),
+    offset: v.optional(v.number()),
+    limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const issue = await ctx.db.get(args.issueId);
@@ -2080,7 +2082,7 @@ export const getIssueEvidenceLibrary = query({
           ]
         : []);
 
-    const items = await Promise.all(
+    const allItems = await Promise.all(
       Array.from(libraryMap.values())
         .sort((a, b) => (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0))
         .map(async (entry) => {
@@ -2115,11 +2117,26 @@ export const getIssueEvidenceLibrary = query({
         })
     );
 
+    const totalCount = allItems.length;
+    const safeOffset = Math.max(0, Math.floor(args.offset ?? 0));
+    const safeLimit =
+      typeof args.limit === 'number' && args.limit > 0
+        ? Math.min(200, Math.floor(args.limit))
+        : totalCount;
+    const pagedItems =
+      args.limit !== undefined || args.offset !== undefined
+        ? allItems.slice(safeOffset, safeOffset + safeLimit)
+        : allItems;
+
     return {
       issueId: String(issue._id),
       currentWorkCycle: currentCycle,
       isReworkCycle,
-      items,
+      items: pagedItems,
+      totalCount,
+      hasMore: safeOffset + pagedItems.length < totalCount,
+      offset: safeOffset,
+      limit: safeLimit,
     };
   },
 });
@@ -2193,6 +2210,17 @@ export const linkExistingEvidenceToChecklistItem = mutation({
       currentCycle > 1 ||
       String(issue.status ?? '').toLowerCase() === 'rework_required' ||
       Boolean(issue.lastReworkRequestedAt);
+
+    const uniqueRequestedIds = Array.from(new Set(args.storageIds.map(String)));
+    const remainingChecklistSlots = Math.max(
+      0,
+      WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM - existingStorageIds.length
+    );
+    if (uniqueRequestedIds.length > remainingChecklistSlots) {
+      throw new ConvexError(
+        `Only ${remainingChecklistSlots} more photograph(s) can be attached to this checklist item (maximum ${WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM}).`
+      );
+    }
 
     const now = Date.now();
     let nextRevision = Number(checklist.revision ?? 1);

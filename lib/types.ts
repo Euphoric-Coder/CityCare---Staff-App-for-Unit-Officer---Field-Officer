@@ -449,7 +449,9 @@ export interface MappedIssue {
   coordinates: Coordinates;
 
   beforePhotos: string[];
+  beforePhotosId?: string[];
   afterPhotos: string[];
+  afterPhotosId?: string[];
 
   beforeLocation: Coordinates | null;
   afterLocation: Coordinates | null;

@@ -754,6 +754,8 @@ export default function FieldIssueDetailScreen() {
     afterImage: string | null;
     beforeStorageId?: Id<'_storage'> | null;
     afterStorageId?: Id<'_storage'> | null;
+    beforeStorageIds?: Id<'_storage'>[];
+    afterStorageIds?: Id<'_storage'>[];
     beforeLocation: { latitude: number; longitude: number } | null;
     afterLocation: { latitude: number; longitude: number } | null;
     notes: string;
@@ -769,25 +771,36 @@ export default function FieldIssueDetailScreen() {
         return;
       }
 
-      const resolvedBeforeId =
-        data.beforeStorageId ??
-        (!data.isBeforeImageReplaced && issue.beforePhotosId?.[0] ? issue.beforePhotosId[0] : null);
-      const resolvedAfterId =
-        data.afterStorageId ??
-        (!data.isAfterImageReplaced && issue.afterPhotosId?.[0] ? issue.afterPhotosId[0] : null);
+      const resolvedBeforeIds: Id<'_storage'>[] =
+        data.beforeStorageIds && data.beforeStorageIds.length > 0
+          ? data.beforeStorageIds
+          : data.beforeStorageId
+          ? [data.beforeStorageId]
+          : !data.isBeforeImageReplaced && issue.beforePhotosId?.length
+          ? (issue.beforePhotosId as Id<'_storage'>[])
+          : [];
 
-      if (data.beforeImage && !resolvedBeforeId) {
+      const resolvedAfterIds: Id<'_storage'>[] =
+        data.afterStorageIds && data.afterStorageIds.length > 0
+          ? data.afterStorageIds
+          : data.afterStorageId
+          ? [data.afterStorageId]
+          : !data.isAfterImageReplaced && issue.afterPhotosId?.length
+          ? (issue.afterPhotosId as Id<'_storage'>[])
+          : [];
+
+      if (data.beforeImage && resolvedBeforeIds.length === 0) {
         Alert.alert(
           'Before Photo Not Synced',
-          'Please wait for or retry uploading the Before photo before submitting.'
+          'Please wait for or retry uploading Before photos before submitting.'
         );
         return;
       }
 
-      if (data.afterImage && !resolvedAfterId) {
+      if (data.afterImage && resolvedAfterIds.length === 0) {
         Alert.alert(
           'After Photo Not Synced',
-          'Please wait for or retry uploading the After photo before submitting.'
+          'Please wait for or retry uploading After photos before submitting.'
         );
         return;
       }
@@ -795,8 +808,8 @@ export default function FieldIssueDetailScreen() {
       await submitFieldOfficerWork({
         userId: user.id as Id<'users'>,
         issueId: issue.id,
-        beforePhotos: resolvedBeforeId ? [resolvedBeforeId] : [],
-        afterPhotos: resolvedAfterId ? [resolvedAfterId] : [],
+        beforePhotos: resolvedBeforeIds,
+        afterPhotos: resolvedAfterIds,
         beforeLocation: data.beforeLocation || undefined,
         afterLocation: data.afterLocation || undefined,
         notes: data.notes,

@@ -70,6 +70,10 @@ interface WorkChecklistExecutionCardProps {
     phase: ChecklistPhase,
     reasonMessage: string
   ) => void;
+  onRegisterControls?: (controls: {
+    expand: () => void;
+    selectPhase: (phase: 'all' | ChecklistPhase) => void;
+  }) => void;
 }
 
 export default function WorkChecklistExecutionCard({
@@ -86,10 +90,21 @@ export default function WorkChecklistExecutionCard({
   uploadEvidenceMessage,
   onOpenEvidenceUpload,
   onRequireSiteVisit,
+  onRegisterControls,
 }: WorkChecklistExecutionCardProps) {
   const isDark = useColorScheme() === 'dark';
   const [expanded, setExpanded] = useState(true);
   const [activePhase, setActivePhase] = useState<'all' | ChecklistPhase>('all');
+
+  useEffect(() => {
+    onRegisterControls?.({
+      expand: () => setExpanded(true),
+      selectPhase: (phase) => {
+        setExpanded(true);
+        setActivePhase(phase);
+      },
+    });
+  }, [onRegisterControls]);
   const [selectedItem, setSelectedItem] = useState<IssueChecklistItemRecord | null>(null);
   const [actionMode, setActionMode] = useState<'complete' | 'blocked' | 'na'>('complete');
   const [noteInput, setNoteInput] = useState('');
@@ -1080,6 +1095,9 @@ export default function WorkChecklistExecutionCard({
                                       .map((a: any) => ({
                                         uri: a.imageUrl as string,
                                         storageId: String(a.storageId),
+                                        attachmentId: String(a._id),
+                                        checklistId: String(a.checklistId ?? checklist._id),
+                                        checklistItemId: item.itemId,
                                         label: item.title,
                                         evidenceSource: a.evidenceSource,
                                         evidenceType: a.evidenceType,
@@ -1088,6 +1106,9 @@ export default function WorkChecklistExecutionCard({
                                         checklistItemTitle: item.title,
                                         caption: a.caption,
                                         workCycle: a.workCycle,
+                                        advisoryStatus: a.advisoryStatus,
+                                        commentCount: a.commentCount ?? 0,
+                                        unreadCommentCount: a.unreadCommentCount ?? 0,
                                       }));
                                     const foundIdx = viewables.findIndex((v) => v.storageId === sid);
                                     if (foundIdx >= 0) {
@@ -1512,6 +1533,8 @@ export default function WorkChecklistExecutionCard({
         visible={Boolean(previewTarget)}
         images={previewTarget?.images ?? []}
         initialIndex={previewTarget?.initialIndex ?? 0}
+        issueId={issueId}
+        userId={userId}
         canEditCaption={!isReadOnly}
         canRemove={!isReadOnly}
         onClose={() => setPreviewTarget(null)}

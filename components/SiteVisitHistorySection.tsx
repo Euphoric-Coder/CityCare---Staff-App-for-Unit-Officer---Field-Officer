@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -102,6 +102,7 @@ interface SiteVisitHistorySectionProps {
   canReviewExceptions?: boolean;
   reviewerUserId?: Id<'users'>;
   issueCode?: string;
+  onRegisterControls?: (controls: { expand: () => void }) => void;
 }
 
 export default function SiteVisitHistorySection({
@@ -115,9 +116,14 @@ export default function SiteVisitHistorySection({
   canReviewExceptions = false,
   reviewerUserId,
   issueCode,
+  onRegisterControls,
 }: SiteVisitHistorySectionProps) {
   const isDark = useColorScheme() === 'dark';
   const [expanded, setExpanded] = useState(defaultExpanded);
+
+  useEffect(() => {
+    onRegisterControls?.({ expand: () => setExpanded(true) });
+  }, [onRegisterControls]);
   const [expandedPurposeHistories, setExpandedPurposeHistories] = useState<Record<string, boolean>>(
     {}
   );

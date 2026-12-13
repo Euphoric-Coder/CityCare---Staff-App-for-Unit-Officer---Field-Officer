@@ -79,6 +79,13 @@ const checklistEvidenceClassValidator = v.union(
   v.literal('checklist')
 );
 
+const evidenceAdvisoryStatusValidator = v.union(
+  v.literal('not_reviewed'),
+  v.literal('reviewed'),
+  v.literal('clarification_requested'),
+  v.literal('additional_evidence_requested')
+);
+
 const checklistAttachmentMetaValidator = v.object({
   attachmentId: v.string(),
   storageId: v.string(),
@@ -934,6 +941,44 @@ export default defineSchema({
     .index('by_checklist_item', ['checklistId', 'checklistItemId'])
     .index('by_storage', ['storageId'])
     .index('by_issue_cycle', ['issueId', 'workCycle']),
+
+  evidenceComments: defineTable({
+    issueId: v.id('issues'),
+    storageId: v.string(),
+    attachmentId: v.optional(v.id('checklistEvidence')),
+    evidenceId: v.optional(v.id('issueEvidence')),
+    checklistId: v.optional(v.id('issueChecklists')),
+    checklistItemId: v.optional(v.string()),
+    checklistItemTitle: v.optional(v.string()),
+    workCycle: v.number(),
+    authorUserId: v.id('users'),
+    authorName: v.string(),
+    authorRole: v.union(
+      v.literal('unit_officer'),
+      v.literal('field_officer'),
+      v.literal('city_admin'),
+      v.literal('admin')
+    ),
+    commentText: v.string(),
+    parentCommentId: v.optional(v.id('evidenceComments')),
+    advisoryStatus: v.optional(evidenceAdvisoryStatusValidator),
+    isEdited: v.optional(v.boolean()),
+    editHistory: v.optional(
+      v.array(
+        v.object({
+          previousText: v.string(),
+          editedAt: v.number(),
+        })
+      )
+    ),
+    readByFieldOfficerAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_issue', ['issueId'])
+    .index('by_issue_storage', ['issueId', 'storageId'])
+    .index('by_attachment', ['attachmentId'])
+    .index('by_checklist_item', ['checklistId', 'checklistItemId']),
 
   notifications: defineTable({
     userId: v.string(),

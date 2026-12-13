@@ -110,6 +110,12 @@ import AIReviewCard from 'components/UnitOfficer/AIReviewCard';
 import WorkChecklistReviewCard from 'components/UnitOfficer/WorkChecklistReviewCard';
 import CurrentIssueTrendCard from 'components/UnitOfficer/CurrentIssueTrendCard';
 import { normalizeIssueForDuplicateDetection } from 'lib/trendAnalyzer';
+import { buildUnitOfficerNavigationItems } from 'lib/sectionNavigation';
+import { useSectionNavigation } from 'hooks/useSectionNavigation';
+import HighlightedSection from 'components/shared/HighlightedSection';
+import QuickSectionNavigator from 'components/shared/QuickSectionNavigator';
+import IssuePhotoGalleryModal from 'components/shared/IssuePhotoGalleryModal';
+import ChecklistEvidenceReviewModal from 'components/UnitOfficer/ChecklistEvidenceReviewModal';
 
 interface IssueDetailScreenProps {
   route: { params: { issueId: string } };
@@ -612,6 +618,15 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
   const pendingPicker = useRef<'camera' | 'gallery' | 'document' | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<any>(null);
   const [showMessaging, setShowMessaging] = useState(false);
+  const [showPhotoGallery, setShowPhotoGallery] = useState(false);
+  const [showChecklistEvidenceReview, setShowChecklistEvidenceReview] = useState(false);
+  const checklistControlsRef = useRef<{ expand: () => void } | null>(null);
+  const visitHistoryControlsRef = useRef<{ expand: () => void } | null>(null);
+
+  const photoGallerySummary = useQuery(
+    api.workChecklists.getIssuePhotoGallery,
+    user?.id && issue?._id ? { userId: user.id as Id<'users'>, issueId: issue._id } : 'skip'
+  );
 
   const [showSLAPanel, setShowSLAPanel] = useState(true);
 
@@ -1347,6 +1362,80 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
     }
   }, [mappedIssue?.status]);
 
+  const navItems = useMemo(() => {
+    const statusLower = String(mappedIssue?.status ?? '').toLowerCase();
+    const uoBeforeCount = mappedIssue?.beforePhotos?.length ?? 0;
+    const uoAfterCount = mappedIssue?.afterPhotos?.length ?? 0;
+    const citizenPhotoCount = mappedIssue?.images?.length ?? 0;
+    const hasOpsTabs =
+      statusLower === 'pending' ||
+      statusLower === 'reopened' ||
+      statusLower === 'verified' ||
+      statusLower === 'pending_uo_verification' ||
+      statusLower !== 'resolved';
+
+    return buildUnitOfficerNavigationItems({
+      status: statusLower,
+      hasSla: hasValidSla,
+      hasAssignedOfficer: Boolean(mappedIssue?.assignedOfficer),
+      showCognitiveReview:
+        Boolean(mappedIssue) &&
+        !['closed', 'resolved', 'rejected', 'pending_uo_verification'].includes(statusLower),
+      hasChecklistCard: Boolean(mappedIssue && user?.id),
+      hasDuplicateGroups: Boolean(duplicateFlags?.groups?.length),
+      hasTrendAnalysis: Boolean(currentIssueTrend),
+      hasCitizenFeedback:
+        Boolean(mappedIssue) &&
+        (statusLower === 'resolved' ||
+          statusLower === 'closed' ||
+          mappedIssue?.citizenRating !== null ||
+          Boolean(mappedIssue?.citizenFeedback)),
+      hasPhotos: uoBeforeCount > 0 || uoAfterCount > 0 || citizenPhotoCount > 0,
+      hasCitizenPhotos: citizenPhotoCount > 0,
+      hasBeforePhotos: uoBeforeCount > 0,
+      hasAfterPhotos: uoAfterCount > 0,
+      hasVideo: (mappedIssue?.videoEvidence?.length ?? 0) > 0,
+      hasOperationsHub: hasOpsTabs,
+      showVerificationTab: statusLower === 'pending_uo_verification',
+      showEscalateTab: statusLower !== 'resolved',
+      isResolvedOrClosed: statusLower === 'resolved' || statusLower === 'closed',
+      galleryPhotoCount: photoGallerySummary?.totalUniqueCount ?? 0,
+      checklistEvidenceItemsCount: Object.keys(issueChecklistData?.itemEvidence ?? {}).length,
+      checklistAttentionCount: photoGallerySummary?.attentionCount ?? 0,
+    });
+  }, [
+    currentIssueTrend,
+    duplicateFlags?.groups?.length,
+    hasValidSla,
+    issueChecklistData?.itemEvidence,
+    mappedIssue,
+    photoGallerySummary?.attentionCount,
+    photoGallerySummary?.totalUniqueCount,
+    user?.id,
+  ]);
+
+  const handleScrollToOffset = useCallback((y: number, animated: boolean) => {
+    scrollRef.current?.scrollTo({ y, animated });
+  }, []);
+
+  const sectionNav = useSectionNavigation({
+    onScrollToOffset: handleScrollToOffset,
+    items: navItems,
+    headerClearance: 16,
+  });
+
+  useEffect(() => {
+    sectionNav.registerExpandCallback('work_checklist', () => checklistControlsRef.current?.expand());
+    sectionNav.registerExpandCallback('site_visit_history', () =>
+      visitHistoryControlsRef.current?.expand()
+    );
+    sectionNav.registerExpandCallback('ops_field_verification', () => setActiveOpsTab('review'));
+    sectionNav.registerExpandCallback('ops_escalate', () => {
+      setActiveOpsTab('escalate');
+      setShowSLAPanel(true);
+    });
+  }, [sectionNav]);
+
   if (!mappedIssue) {
     return (
       <View className="flex-1 items-center justify-center bg-slate-50 dark:bg-slate-900">
@@ -1608,9 +1697,13 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
         <ScrollView
           ref={scrollRef}
           className="flex-1 px-5"
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
+          onScroll={sectionNav.handleScroll}
+          scrollEventThrottle={16}
           showsVerticalScrollIndicator={false}>
+          <View ref={sectionNav.setScrollContentNode} collapsable={false}>
           {/* HERO TITLE CARD (Breathtaking Modernization) */}
+          <HighlightedSection sectionId="overview" controller={sectionNav} borderRadius={40}>
           {(() => {
             const PRIORITY_META: Record<string, any> = {
               critical: { bg: 'bg-red-100', text: 'text-red-700', dot: '#DC2626' },
@@ -1695,6 +1788,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
 
                     {/* SLA Section */}
                     {hasValidSla && (
+                      <HighlightedSection sectionId="sla_deadline" controller={sectionNav} borderRadius={24}>
                       <View
                         className="mb-6"
                         style={{
@@ -1786,10 +1880,12 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                           </View>
                         </View>
                       </View>
+                      </HighlightedSection>
                     )}
 
                     {/* Assigned Officer card (Preserved) */}
                     {mappedIssue.assignedOfficer && (
+                      <HighlightedSection sectionId="assigned_officer" controller={sectionNav} borderRadius={16}>
                       <View
                         className="mt-3 overflow-hidden rounded-2xl border border-teal-200 dark:border-teal-700/50"
                         style={styles.officerCard}>
@@ -1940,33 +2036,44 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                           )}
                         </LinearGradient>
                       </View>
+                      </HighlightedSection>
                     )}
                   </View>
                 </View>
               </View>
             );
           })()}
+          </HighlightedSection>
 
           {/* AI ISSUE REVIEW */}
           {mappedIssue &&
             !['closed', 'resolved', 'rejected', 'pending_uo_verification'].includes(
               mappedIssue.status
             ) && (
+              <HighlightedSection sectionId="cognitive_review" controller={sectionNav} borderRadius={28}>
               <AIReviewCard
                 issue={mappedIssue}
                 unitOfficerDepartment={(user as any).department || 'road'}
                 duplicateFlags={duplicateFlags}
               />
+              </HighlightedSection>
             )}
 
           {mappedIssue && user?.id && (
+            <HighlightedSection sectionId="work_checklist" controller={sectionNav} borderRadius={22}>
             <WorkChecklistReviewCard
               issueId={mappedIssue.id}
               userId={user.id as Id<'users'>}
               issueStatus={mappedIssue.status}
+              onOpenEvidenceReview={() => setShowChecklistEvidenceReview(true)}
+              onRegisterControls={(ctrl) => {
+                checklistControlsRef.current = ctrl;
+              }}
             />
+            </HighlightedSection>
           )}
 
+          <HighlightedSection sectionId="duplicate_check" controller={sectionNav} borderRadius={28}>
           <View onLayout={(e) => setDuplicateYCoord(e.nativeEvent.layout.y)}>
             <DuplicateIssueCard
               duplicateFlags={duplicateFlags}
@@ -2004,11 +2111,15 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
               }}
             />
           </View>
+          </HighlightedSection>
 
           {/* Current Issue Trend Analysis */}
-          <CurrentIssueTrendCard currentIssueTrend={currentIssueTrend} />
+          <HighlightedSection sectionId="trend_analysis" controller={sectionNav} borderRadius={28}>
+            <CurrentIssueTrendCard currentIssueTrend={currentIssueTrend} />
+          </HighlightedSection>
 
           {/* CATEGORY CARD*/}
+          <HighlightedSection sectionId="classification" controller={sectionNav} borderRadius={40}>
           <View
             style={{
               shadowColor: statusStyle.hex,
@@ -2196,8 +2307,10 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
 
           {/* REPORTED BY */}
+          <HighlightedSection sectionId="reporter_info" controller={sectionNav} borderRadius={40}>
           <View
             style={{
               shadowColor: statusStyle.hex,
@@ -2392,8 +2505,10 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
 
           {/* LOCATION DETAILS */}
+          <HighlightedSection sectionId="location_map" controller={sectionNav} borderRadius={40}>
           <View
             style={{
               shadowColor: statusStyle.hex,
@@ -2532,21 +2647,29 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
 
           {/* UNIT OFFICER SITE VISIT COMPLIANCE & AUDIT SUMMARY */}
           <View style={{ marginBottom: 20, gap: 12 }}>
-            <SiteVisitComplianceCard compliance={issueVisitCompliance} />
-            <SiteVisitHistorySection
-              visits={issueVisitSummary?.visits}
-              title="Site Visit History"
-              showOfficerName={true}
-              compactEmbedded={true}
-              showStatsSummary={true}
-              canReviewExceptions={true}
-              reviewerUserId={user?.id as Id<'users'> | undefined}
-              issueCode={mappedIssue.issueCode}
-              isLoading={issueVisitSummary === undefined}
-            />
+            <HighlightedSection sectionId="visit_compliance" controller={sectionNav} borderRadius={22}>
+              <SiteVisitComplianceCard compliance={issueVisitCompliance} />
+            </HighlightedSection>
+            <HighlightedSection sectionId="site_visit_history" controller={sectionNav} borderRadius={22}>
+              <SiteVisitHistorySection
+                visits={issueVisitSummary?.visits}
+                title="Site Visit History"
+                showOfficerName={true}
+                compactEmbedded={true}
+                showStatsSummary={true}
+                canReviewExceptions={true}
+                reviewerUserId={user?.id as Id<'users'> | undefined}
+                issueCode={mappedIssue.issueCode}
+                isLoading={issueVisitSummary === undefined}
+                onRegisterControls={(ctrl) => {
+                  visitHistoryControlsRef.current = ctrl;
+                }}
+              />
+            </HighlightedSection>
           </View>
 
           {/* CITIZEN FEEDBACK & SATISFACTION POD */}
@@ -2554,6 +2677,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
             mappedIssue.status === 'closed' ||
             mappedIssue.citizenRating !== null ||
             mappedIssue.citizenFeedback) && (
+            <HighlightedSection sectionId="citizen_feedback" controller={sectionNav} borderRadius={40}>
             <View
               style={{
                 shadowColor: '#F59E0B',
@@ -2720,9 +2844,11 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                 </View>
               </LinearGradient>
             </View>
+            </HighlightedSection>
           )}
 
           {/* DESCRIPTION */}
+          <HighlightedSection sectionId="description" controller={sectionNav} borderRadius={40}>
           <View
             style={{
               shadowColor: statusStyle.hex,
@@ -2791,9 +2917,11 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
 
           {/* PHOTO EVIDENCE (Evidence Intelligence Pod) */}
           {hasPhotos && (
+            <HighlightedSection sectionId="evidence_photos" controller={sectionNav} borderRadius={40}>
             <View
               style={{
                 shadowColor: statusStyle.hex,
@@ -2864,6 +2992,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
 
                   <View className="gap-8">
                     {mappedIssue.images.length > 0 && (
+                      <HighlightedSection sectionId="photos_citizen" controller={sectionNav} borderRadius={18}>
                       <View>
                         <Text className="mb-4 text-[10px] font-black uppercase tracking-[0.15em] text-slate-400 dark:text-slate-500">
                           PHOTOS BY CITIZEN
@@ -2876,9 +3005,11 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                           onPressImage={setFullScreenImage}
                         />
                       </View>
+                      </HighlightedSection>
                     )}
 
                     {allBeforePhotos.length > 0 && (
+                      <HighlightedSection sectionId="photos_before" controller={sectionNav} borderRadius={18}>
                       <View>
                         <Text className="mb-4 text-[10px] font-black uppercase tracking-[0.15em] text-slate-400 dark:text-slate-500">
                           BEFORE PHOTOS
@@ -2891,9 +3022,11 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                           onPressImage={setFullScreenImage}
                         />
                       </View>
+                      </HighlightedSection>
                     )}
 
                     {allAfterPhotos.length > 0 && (
+                      <HighlightedSection sectionId="photos_after" controller={sectionNav} borderRadius={18}>
                       <View>
                         <View className="mb-8 h-px bg-slate-100 dark:bg-white/5" />
                         <Text className="mb-4 text-[10px] font-black uppercase tracking-[0.15em] text-emerald-500 dark:text-emerald-400">
@@ -2907,15 +3040,18 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                           onPressImage={setFullScreenImage}
                         />
                       </View>
+                      </HighlightedSection>
                     )}
                   </View>
                 </View>
               </LinearGradient>
             </View>
+            </HighlightedSection>
           )}
 
           {/* VIDEO EVIDENCE (Multimedia Intelligence Pod) */}
           {hasVideo && (
+            <HighlightedSection sectionId="video_evidence" controller={sectionNav} borderRadius={40}>
             <View
               style={{
                 shadowColor: statusStyle.hex,
@@ -3078,9 +3214,11 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                 </View>
               </LinearGradient>
             </View>
+            </HighlightedSection>
           )}
 
           {/* ISSUE UPDATES (Issue Updates Intelligence Pod) */}
+          <HighlightedSection sectionId="activity_timeline" controller={sectionNav} borderRadius={24}>
           <View
             style={{
               shadowColor: statusStyle.hex,
@@ -3364,8 +3502,10 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
 
           {/* POST UPDATE (Action Intelligence Pod) */}
+          <HighlightedSection sectionId="post_update" controller={sectionNav} borderRadius={18}>
           <View
             style={{
               shadowColor: statusStyle.hex,
@@ -3699,6 +3839,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
 
           {/* OPERATIONS HUB CARD */}
           {(() => {
@@ -3760,6 +3901,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
             const currentTab = activeTabExists ? activeOpsTab : tabs[0].key;
 
             return (
+              <HighlightedSection sectionId="operations_hub" controller={sectionNav} borderRadius={18}>
               <SectionCard>
                 <View className="overflow-hidden rounded-2xl border border-slate-100 bg-white dark:border-slate-800 dark:bg-slate-900">
                   {/* Operations Card Header / Tab Bar */}
@@ -3958,6 +4100,7 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                     )}
 
                     {currentTab === 'review' && (
+                      <HighlightedSection sectionId="ops_field_verification" controller={sectionNav} borderRadius={16}>
                       <UOVerificationPanel
                         issue={mappedIssue}
                         onApprove={handleUOApprove}
@@ -3966,9 +4109,11 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                         visitCompliance={issueVisitCompliance}
                         checklistData={issueChecklistData}
                       />
+                      </HighlightedSection>
                     )}
 
                     {currentTab === 'escalate' && (
+                      <HighlightedSection sectionId="ops_escalate" controller={sectionNav} borderRadius={16}>
                       <View>
                         {/* SLA OVERDUE PANEL */}
                         {isSLAOverdue && assignedFO && (
@@ -4361,16 +4506,19 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                           </View>
                         )}
                       </View>
+                      </HighlightedSection>
                     )}
                   </View>
                 </View>
               </SectionCard>
+              </HighlightedSection>
             );
           })()}
 
           {/* RESOLVED OR CLOSED STATUS ACTIONS */}
           {/* @ts-ignore */}
           {(mappedIssue.status === 'resolved' || mappedIssue.status === 'closed') && (
+            <HighlightedSection sectionId="resolution_actions" controller={sectionNav} borderRadius={20}>
             <SectionCard>
               <View className="p-5">
                 {mappedIssue.status === 'resolved' ? (
@@ -4561,8 +4709,45 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                 )}
               </View>
             </SectionCard>
+            </HighlightedSection>
           )}
+          </View>
         </ScrollView>
+
+        <QuickSectionNavigator
+          items={navItems}
+          controller={sectionNav}
+          issueCode={mappedIssue.issueCode}
+          hidden={
+            showAssignModal ||
+            showRejectionModal ||
+            showReassignModal ||
+            showEscalateModal ||
+            showMessaging ||
+            showAttachMenu ||
+            Boolean(previewAttachment) ||
+            fullScreenImage !== null ||
+            fullScreenVideo !== null ||
+            showPhotoGallery ||
+            showChecklistEvidenceReview
+          }
+          onOpenGallery={() => setShowPhotoGallery(true)}
+          onOpenChecklistReview={() => setShowChecklistEvidenceReview(true)}
+        />
+
+        <IssuePhotoGalleryModal
+          visible={showPhotoGallery}
+          issueId={issue._id}
+          userId={user?.id as Id<'users'> | undefined}
+          onClose={() => setShowPhotoGallery(false)}
+        />
+
+        <ChecklistEvidenceReviewModal
+          visible={showChecklistEvidenceReview}
+          issueId={issue._id}
+          userId={user?.id as Id<'users'> | undefined}
+          onClose={() => setShowChecklistEvidenceReview(false)}
+        />
 
         {assignedFO && (
           <AssignOfficerModal

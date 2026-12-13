@@ -1606,6 +1606,8 @@ export default function UOVerificationPanel({
         visible={Boolean(previewCarousel)}
         images={previewCarousel?.images ?? []}
         initialIndex={previewCarousel?.initialIndex ?? 0}
+        issueId={issue.id as Id<'issues'>}
+        userId={user?.id as Id<'users'> | undefined}
         canEditCaption={false}
         canRemove={false}
         onClose={() => setPreviewCarousel(null)}

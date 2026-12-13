@@ -93,6 +93,12 @@ import * as ImagePicker from 'expo-image-picker';
 import { mapIssueToUI } from 'lib/issueMapper';
 import { parseCoordinates } from 'lib/location';
 import { openExternalNavigation } from 'lib/navigation';
+import { buildFieldOfficerNavigationItems } from 'lib/sectionNavigation';
+import { useSectionNavigation } from 'hooks/useSectionNavigation';
+import HighlightedSection from 'components/shared/HighlightedSection';
+import QuickSectionNavigator from 'components/shared/QuickSectionNavigator';
+import IssuePhotoGalleryModal from 'components/shared/IssuePhotoGalleryModal';
+import { ChecklistPhase } from 'lib/checklistConfig';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CONTENT_WIDTH = SCREEN_WIDTH - 32;
@@ -355,6 +361,12 @@ export default function FieldIssueDetailScreen() {
   const [playingVideo, setPlayingVideo] = useState<number | null>(null);
   const [fullScreenImage, setFullScreenImage] = useState<string | null>(null);
   const [fullScreenVideo, setFullScreenVideo] = useState<string | null>(null);
+  const [showPhotoGallery, setShowPhotoGallery] = useState(false);
+  const checklistControlsRef = useRef<{
+    expand: () => void;
+    selectPhase: (phase: 'all' | ChecklistPhase) => void;
+  } | null>(null);
+  const visitHistoryControlsRef = useRef<{ expand: () => void } | null>(null);
   const carouselRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const mainScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const siteVisitYRef = useRef<number>(0);
@@ -428,6 +440,13 @@ export default function FieldIssueDetailScreen() {
   const issueChecklistData = useQuery(
     api.workChecklists.getIssueChecklist,
     user?.id && rawIssue?._id && isAssignedToCurrentOfficer
+      ? { userId: user.id as Id<'users'>, issueId: rawIssue._id }
+      : 'skip'
+  );
+
+  const photoGallerySummary = useQuery(
+    api.workChecklists.getIssuePhotoGallery,
+    user?.id && rawIssue?._id
       ? { userId: user.id as Id<'users'>, issueId: rawIssue._id }
       : 'skip'
   );
@@ -877,6 +896,84 @@ export default function FieldIssueDetailScreen() {
     }
   };
 
+  const issueStatusStr = String(issue?.status ?? '').toLowerCase();
+  const hasIssueSla = Boolean(issue?.slaDeadline);
+  const hasReportedPhotos = Boolean(issue?.images && issue.images.length > 0);
+  const hasIssueVideo = Boolean(issue?.videoEvidence && issue.videoEvidence.length > 0);
+  const clItems = issueChecklistData?.checklist?.items;
+  const hasChecklistObj = Boolean(issueChecklistData?.checklist);
+  const rawIssueId = rawIssue?._id;
+  const unreadChecklistComments =
+    photoGallerySummary?.unreadComments ??
+    issueChecklistData?.checklistEvidenceCommentSummary?.unreadComments ??
+    0;
+  const galleryUniqueCount = photoGallerySummary?.totalUniqueCount ?? 0;
+
+  const navItems = useMemo(() => {
+    const list = clItems ?? [];
+    return buildFieldOfficerNavigationItems({
+      status: issueStatusStr,
+      hasSla: hasIssueSla,
+      isReworkRequired: issueStatusStr === 'rework_required',
+      isPendingVerification: issueStatusStr === 'pending_uo_verification',
+      isAssignedToCurrentOfficer,
+      hasChecklistCard: Boolean(isAssignedToCurrentOfficer && rawIssueId && hasChecklistObj),
+      hasPreWorkChecklist: list.some((i: any) => i.phase === 'pre_work'),
+      hasExecutionChecklist: list.some((i: any) => i.phase === 'work_execution'),
+      hasPostWorkChecklist: list.some((i: any) => i.phase === 'post_work'),
+      hasReportedPhotos,
+      hasVideo: hasIssueVideo,
+      galleryPhotoCount: galleryUniqueCount,
+      unreadEvidenceCommentsCount: unreadChecklistComments,
+    });
+  }, [
+    clItems,
+    galleryUniqueCount,
+    hasChecklistObj,
+    hasIssueSla,
+    hasIssueVideo,
+    hasReportedPhotos,
+    isAssignedToCurrentOfficer,
+    issueStatusStr,
+    rawIssueId,
+    unreadChecklistComments,
+  ]);
+
+  const handleScrollToOffset = useCallback((y: number, animated: boolean) => {
+    mainScrollRef.current?.scrollTo({ y, animated });
+  }, []);
+
+  const sectionNav = useSectionNavigation({
+    onScrollToOffset: handleScrollToOffset,
+    items: navItems,
+    headerClearance: 16,
+  });
+
+  const handleSetScrollContent = useCallback(
+    (node: any) => {
+      sectionNav.setScrollContentNode(node);
+    },
+    [sectionNav]
+  );
+
+  useEffect(() => {
+    sectionNav.registerExpandCallback('work_checklist', () => {
+      checklistControlsRef.current?.selectPhase('all');
+    });
+    sectionNav.registerExpandCallback('checklist_pre_work', () => {
+      checklistControlsRef.current?.selectPhase('pre_work');
+    });
+    sectionNav.registerExpandCallback('checklist_execution', () => {
+      checklistControlsRef.current?.selectPhase('work_execution');
+    });
+    sectionNav.registerExpandCallback('checklist_post_work', () => {
+      checklistControlsRef.current?.selectPhase('post_work');
+    });
+    sectionNav.registerExpandCallback('site_visit_history', () => {
+      visitHistoryControlsRef.current?.expand();
+    });
+  }, [sectionNav]);
+
   if (!issue) {
     return (
       <View className="flex-1 items-center justify-center bg-slate-50 dark:bg-slate-900">
@@ -1070,9 +1167,13 @@ export default function FieldIssueDetailScreen() {
       <ScrollView
         ref={mainScrollRef}
         className="flex-1"
+        onScroll={sectionNav.handleScroll}
+        scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}>
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: 96 }]}>
+        <View ref={handleSetScrollContent} collapsable={false}>
         {/* ── Ultra-Premium Theme-Aware Hero Card ── */}
+        <HighlightedSection sectionId="overview" controller={sectionNav} borderRadius={32}>
         <View style={[styles.heroContainer, { shadowColor: isDark ? '#4F46E5' : '#1E1B4B' }]}>
           <LinearGradient
             colors={isDark ? ['#1E1B4B', '#111827', '#020617'] : ['#0D9488', '#0891B2', '#1E1B4B']}
@@ -1266,21 +1367,27 @@ export default function FieldIssueDetailScreen() {
             )}
           </LinearGradient>
         </View>
+        </HighlightedSection>
 
         {/* ── Rework Required Banner ── */}
         {issue.status === 'rework_required' && (
-          <ReworkBanner reason={issue.reworkReasons} comment={issue.reworkNote} />
+          <HighlightedSection sectionId="rework_banner" controller={sectionNav} borderRadius={22}>
+            <ReworkBanner reason={issue.reworkReasons} comment={issue.reworkNote} />
+          </HighlightedSection>
         )}
 
         {/* ── Work Submitted Banner ── */}
         {issue.status === 'pending_uo_verification' && (
-          <WorkSubmittedBanner
-            timestamp={issue.submissionTimestamp}
-            comment={issue.submissionComment ?? issue.foResolutionDescription}
-          />
+          <HighlightedSection sectionId="work_submitted_banner" controller={sectionNav} borderRadius={22}>
+            <WorkSubmittedBanner
+              timestamp={issue.submissionTimestamp}
+              comment={issue.submissionComment ?? issue.foResolutionDescription}
+            />
+          </HighlightedSection>
         )}
 
         {/* ── GPS Site Check-In & Check-Out ── */}
+        <HighlightedSection sectionId="site_visit_section" controller={sectionNav} borderRadius={24}>
         <View
           onLayout={(event) => {
             siteVisitYRef.current = event.nativeEvent.layout.y;
@@ -1302,8 +1409,10 @@ export default function FieldIssueDetailScreen() {
             visitHistory={issueVisitHistory}
           />
         </View>
+        </HighlightedSection>
 
         {isAssignedToCurrentOfficer && rawIssue?._id && (
+          <HighlightedSection sectionId="work_checklist" controller={sectionNav} borderRadius={22}>
           <WorkChecklistExecutionCard
             issueId={rawIssue._id}
             userId={user?.id as Id<'users'> | undefined}
@@ -1321,6 +1430,9 @@ export default function FieldIssueDetailScreen() {
             uploadEvidenceReasonCode={issueVisitCompliance?.actions.uploadEvidence.reasonCode}
             uploadEvidenceMessage={issueVisitCompliance?.actions.uploadEvidence.message}
             onOpenEvidenceUpload={handleOpenWorkFlow}
+            onRegisterControls={(ctrl) => {
+              checklistControlsRef.current = ctrl;
+            }}
             onRequireSiteVisit={(mode, phase, reasonMessage) => {
               if (!issueVisitCompliance) {
                 Alert.alert(
@@ -1369,17 +1481,24 @@ export default function FieldIssueDetailScreen() {
               });
             }}
           />
+          </HighlightedSection>
         )}
 
         {/* ── Collapsible Site Visit History ── */}
+        <HighlightedSection sectionId="site_visit_history" controller={sectionNav} borderRadius={22}>
         <SiteVisitHistorySection
           visits={issueVisitHistory}
           title="Site Visit History"
           showOfficerName={false}
           isLoading={isAssignedToCurrentOfficer && issueVisitHistory === undefined}
+          onRegisterControls={(ctrl) => {
+            visitHistoryControlsRef.current = ctrl;
+          }}
         />
+        </HighlightedSection>
 
         {/* ── Category Card ── */}
+        <HighlightedSection sectionId="classification" controller={sectionNav} borderRadius={32}>
         <View style={styles.descriptionContainer}>
           <LinearGradient
             colors={isDark ? ['#1E1B4B', '#0F172A', '#020617'] : ['#FFFFFF', '#F0FDFA', '#F8FAFC']}
@@ -1520,8 +1639,10 @@ export default function FieldIssueDetailScreen() {
             </View>
           </LinearGradient>
         </View>
+        </HighlightedSection>
 
         {/* ── Description Card ── */}
+        <HighlightedSection sectionId="description" controller={sectionNav} borderRadius={32}>
         <View style={styles.descriptionContainer}>
           <LinearGradient
             colors={isDark ? ['#1E1B4B', '#0F172A', '#020617'] : ['#FFFFFF', '#F0FDFA', '#F8FAFC']}
@@ -1578,9 +1699,11 @@ export default function FieldIssueDetailScreen() {
             </View>
           </LinearGradient>
         </View>
+        </HighlightedSection>
 
         {/* ── Photo Evidence ── */}
         {issue.images && issue.images.length > 0 && (
+          <HighlightedSection sectionId="evidence_photos" controller={sectionNav} borderRadius={32}>
           <View style={styles.descriptionContainer}>
             <LinearGradient
               colors={
@@ -1767,10 +1890,12 @@ export default function FieldIssueDetailScreen() {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
         )}
 
         {/* ── Video Evidence Card ── */}
         {issue.videoEvidence && issue.videoEvidence.length > 0 && (
+          <HighlightedSection sectionId="video_evidence" controller={sectionNav} borderRadius={32}>
           <View style={styles.descriptionContainer}>
             <LinearGradient
               colors={
@@ -1941,9 +2066,11 @@ export default function FieldIssueDetailScreen() {
               </View>
             </LinearGradient>
           </View>
+          </HighlightedSection>
         )}
 
         {/* ── Location Card ── */}
+        <HighlightedSection sectionId="location_map" controller={sectionNav} borderRadius={32}>
         <View style={styles.descriptionContainer}>
           <LinearGradient
             colors={isDark ? ['#1E1B4B', '#0F172A', '#020617'] : ['#FFFFFF', '#F0FDFA', '#F8FAFC']}
@@ -2070,8 +2197,10 @@ export default function FieldIssueDetailScreen() {
             </TouchableOpacity>
           </LinearGradient>
         </View>
+        </HighlightedSection>
 
         {/* ── Task Location & Interactive Proximity Map ── */}
+        <HighlightedSection sectionId="proximity_map" controller={sectionNav} borderRadius={26}>
         <TaskLocationCard
           latitude={rawIssue?.latitude}
           longitude={rawIssue?.longitude}
@@ -2081,8 +2210,10 @@ export default function FieldIssueDetailScreen() {
           postal={issue.postal}
           fallbackLocation={issue.location}
         />
+        </HighlightedSection>
 
         {/* ── Citizen Card ── */}
+        <HighlightedSection sectionId="reporter_info" controller={sectionNav} borderRadius={32}>
         <View style={styles.descriptionContainer}>
           <LinearGradient
             colors={isDark ? ['#1E1B4B', '#0F172A', '#020617'] : ['#FFFFFF', '#F0FDFA', '#F8FAFC']}
@@ -2214,8 +2345,10 @@ export default function FieldIssueDetailScreen() {
             </View>
           </LinearGradient>
         </View>
+        </HighlightedSection>
 
         {/* ── Issue Updates ── */}
+        <HighlightedSection sectionId="activity_timeline" controller={sectionNav} borderRadius={24}>
         <SectionCard>
           <SectionHeader
             title="Operations Log"
@@ -2420,8 +2553,10 @@ export default function FieldIssueDetailScreen() {
             )}
           </View>
         </SectionCard>
+        </HighlightedSection>
 
         {/* POST UPDATE */}
+        <HighlightedSection sectionId="post_update" controller={sectionNav} borderRadius={24}>
         <SectionCard>
           <SectionHeader
             title="Post Update"
@@ -2674,8 +2809,10 @@ export default function FieldIssueDetailScreen() {
             </View>
           </View>
         </SectionCard>
+        </HighlightedSection>
 
         <View className="h-6" />
+        </View>
       </ScrollView>
 
       {/* ── Footer CTA ── */}
@@ -3336,6 +3473,32 @@ export default function FieldIssueDetailScreen() {
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
+
+      <QuickSectionNavigator
+        items={navItems}
+        controller={sectionNav}
+        issueCode={issue.issueCode}
+        bottomOffset={actionButton() ? 84 : 0}
+        hidden={
+          showWorkFlow ||
+          showStartWorkConfirm ||
+          enforcementState.visible ||
+          showMessaging ||
+          showAttachMenu ||
+          Boolean(previewAttachment) ||
+          fullScreenImage !== null ||
+          fullScreenVideo !== null ||
+          showPhotoGallery
+        }
+        onOpenGallery={() => setShowPhotoGallery(true)}
+      />
+
+      <IssuePhotoGalleryModal
+        visible={showPhotoGallery}
+        issueId={rawIssue?._id}
+        userId={user?.id as Id<'users'> | undefined}
+        onClose={() => setShowPhotoGallery(false)}
+      />
     </SafeAreaView>
   );
 }

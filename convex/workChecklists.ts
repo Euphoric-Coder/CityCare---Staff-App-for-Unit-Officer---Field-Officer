@@ -8,6 +8,8 @@ import {
   ChecklistEvidenceRequirement,
   ChecklistItemSource,
   ChecklistPhase,
+  EVIDENCE_ADVISORY_STATUS_META,
+  EvidenceAdvisoryStatus,
   EvidenceClassType,
   IssueChecklistItemRecord,
   WORK_CHECKLIST_POLICY,
@@ -307,19 +309,39 @@ export const getIssueChecklist = query({
           })
         : null;
 
-    // Load active dedicated checklistEvidence attachments with resolved thumbnail URLs
-    const rawChecklistEvidence = checklist
-      ? await ctx.db
-          .query('checklistEvidence')
-          .withIndex('by_checklist', (q: any) => q.eq('checklistId', checklist._id))
-          .collect()
-      : [];
+    // Load active dedicated checklistEvidence attachments with resolved thumbnail URLs + comment metrics
+    const [rawChecklistEvidence, issueComments] = await Promise.all([
+      checklist
+        ? ctx.db
+            .query('checklistEvidence')
+            .withIndex('by_checklist', (q: any) => q.eq('checklistId', checklist._id))
+            .collect()
+        : Promise.resolve([]),
+      ctx.db
+        .query('evidenceComments')
+        .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+        .collect(),
+    ]);
     const activeChecklistEvidence = rawChecklistEvidence.filter((e: any) => e.status === 'active');
 
     const itemEvidence: Record<string, any[]> = {};
+    const commentedItemIds = new Set<string>();
+    const attentionItemIds = new Set<string>();
     for (const att of activeChecklistEvidence) {
       const url = await ctx.storage.getUrl(att.storageId);
       const visit = att.visitId ? await ctx.db.get(att.visitId) : null;
+      const metrics = computeEvidenceCommentMetrics(issueComments, {
+        storageId: String(att.storageId),
+        attachmentId: String(att._id),
+        checklistItemId: att.checklistItemId,
+      });
+      if (metrics.commentCount > 0) commentedItemIds.add(att.checklistItemId);
+      if (
+        metrics.latestAdvisoryStatus === 'clarification_requested' ||
+        metrics.latestAdvisoryStatus === 'additional_evidence_requested'
+      ) {
+        attentionItemIds.add(att.checklistItemId);
+      }
       const list = itemEvidence[att.checklistItemId] ?? [];
       list.push({
         ...att,
@@ -327,14 +349,28 @@ export const getIssueChecklist = query({
         visitPurpose: visit?.visitPurpose ?? null,
         visitCheckInTime: visit?.checkInTime ?? null,
         visitVerificationStatus: visit?.verificationStatus ?? null,
+        commentCount: metrics.commentCount,
+        unreadCommentCount: metrics.unreadCommentCount,
+        advisoryStatus: metrics.latestAdvisoryStatus,
       });
       itemEvidence[att.checklistItemId] = list;
     }
+
+    const totalComments = issueComments.length;
+    const unreadComments = issueComments.filter(
+      (c: any) => c.authorRole !== 'field_officer' && !c.readByFieldOfficerAt
+    ).length;
 
     return {
       checklist,
       compliance,
       itemEvidence,
+      checklistEvidenceCommentSummary: {
+        totalComments,
+        unreadComments,
+        commentedItemsCount: commentedItemIds.size,
+        attentionRequiredCount: attentionItemIds.size,
+      },
       checklistRevision: checklist?.revision ?? 1,
       maxPhotosPerItem: WORK_CHECKLIST_POLICY.DEFAULT_MAX_PHOTOS_PER_ITEM,
       verificationEvidenceProvenance: issue.verificationEvidenceProvenance ?? [],
@@ -2613,6 +2649,1046 @@ export const updateChecklistItemEvidenceCaption = mutation({
     }
 
     return { success: true, caption: cleanCaption, updatedBy: user._id };
+  },
+});
+
+const evidenceAdvisoryStatusValidator = v.union(
+  v.literal('not_reviewed'),
+  v.literal('reviewed'),
+  v.literal('clarification_requested'),
+  v.literal('additional_evidence_requested')
+);
+
+function doesCommentMatchTarget(
+  comment: any,
+  target: {
+    storageId?: string | null;
+    attachmentId?: string | null;
+    checklistItemId?: string | null;
+  }
+): boolean {
+  if (target.attachmentId) {
+    if (comment.attachmentId && String(comment.attachmentId) === String(target.attachmentId)) {
+      return true;
+    }
+    if (!comment.attachmentId && target.storageId && String(comment.storageId) === String(target.storageId)) {
+      return !comment.checklistItemId || comment.checklistItemId === target.checklistItemId;
+    }
+    return false;
+  }
+
+  if (target.checklistItemId) {
+    return (
+      comment.checklistItemId === target.checklistItemId &&
+      (!target.storageId || String(comment.storageId) === String(target.storageId))
+    );
+  }
+
+  if (target.storageId) {
+    return String(comment.storageId) === String(target.storageId);
+  }
+
+  return true;
+}
+
+function computeEvidenceCommentMetrics(
+  comments: any[],
+  target: {
+    storageId?: string | null;
+    attachmentId?: string | null;
+    checklistItemId?: string | null;
+  }
+) {
+  const matching = comments
+    .filter((c) => doesCommentMatchTarget(c, target))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+
+  let latestAdvisoryStatus: EvidenceAdvisoryStatus = 'not_reviewed';
+  for (let i = matching.length - 1; i >= 0; i -= 1) {
+    if (matching[i]?.advisoryStatus) {
+      latestAdvisoryStatus = matching[i].advisoryStatus as EvidenceAdvisoryStatus;
+      break;
+    }
+  }
+
+  const unreadCommentCount = matching.filter(
+    (c) => c.authorRole !== 'field_officer' && !c.readByFieldOfficerAt
+  ).length;
+
+  return {
+    matching,
+    commentCount: matching.length,
+    unreadCommentCount,
+    latestAdvisoryStatus,
+  };
+}
+
+async function resolveAuthorizedIssueStorageMap(ctx: any, issue: any) {
+  const [issueEvs, checklistEvs] = await Promise.all([
+    ctx.db
+      .query('issueEvidence')
+      .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+      .collect(),
+    ctx.db
+      .query('checklistEvidence')
+      .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+      .collect(),
+  ]);
+
+  const validMap = new Map<
+    string,
+    {
+      workCycle: number;
+      evidenceId?: Id<'issueEvidence'>;
+      attachmentId?: Id<'checklistEvidence'>;
+      checklistId?: Id<'issueChecklists'>;
+      checklistItemId?: string;
+    }
+  >();
+
+  const defaultCycle = resolveIssueWorkCycle(issue);
+  for (const pid of issue.photos ?? []) {
+    validMap.set(String(pid), { workCycle: 1 });
+  }
+  for (const sid of issue.beforePhotos ?? []) {
+    if (!validMap.has(String(sid))) validMap.set(String(sid), { workCycle: defaultCycle });
+  }
+  for (const sid of issue.afterPhotos ?? []) {
+    if (!validMap.has(String(sid))) validMap.set(String(sid), { workCycle: defaultCycle });
+  }
+  for (const sid of issue.verificationDraft?.beforePhotos ?? []) {
+    if (!validMap.has(String(sid))) {
+      validMap.set(String(sid), { workCycle: issue.verificationDraft?.workCycle ?? defaultCycle });
+    }
+  }
+  for (const sid of issue.verificationDraft?.afterPhotos ?? []) {
+    if (!validMap.has(String(sid))) {
+      validMap.set(String(sid), { workCycle: issue.verificationDraft?.workCycle ?? defaultCycle });
+    }
+  }
+  for (const ev of issueEvs) {
+    if (!ev.storageId) continue;
+    if (ev.uploadStatus !== 'attached' && ev.uploadStatus !== 'superseded') continue;
+    validMap.set(String(ev.storageId), {
+      workCycle: ev.workCycle ?? defaultCycle,
+      evidenceId: ev._id,
+      checklistId: ev.checklistId,
+      checklistItemId: ev.checklistItemId,
+    });
+  }
+  for (const ce of checklistEvs) {
+    if (ce.status === 'removed') continue;
+    validMap.set(String(ce.storageId), {
+      workCycle: ce.workCycle ?? defaultCycle,
+      attachmentId: ce._id,
+      evidenceId: ce.sourceEvidenceId,
+      checklistId: ce.checklistId,
+      checklistItemId: ce.checklistItemId,
+    });
+  }
+
+  return validMap;
+}
+
+async function notifyFieldOfficerAboutEvidenceComment(
+  ctx: any,
+  params: {
+    issue: any;
+    authorName: string;
+    storageId: string;
+    checklistItemTitle?: string | null;
+    advisoryStatus?: EvidenceAdvisoryStatus;
+    commentText: string;
+  }
+) {
+  if (!params.issue.assignedFieldOfficer) return;
+  const recipientId = String(params.issue.assignedFieldOfficer);
+  const statusLabel =
+    params.advisoryStatus && params.advisoryStatus !== 'not_reviewed'
+      ? EVIDENCE_ADVISORY_STATUS_META[params.advisoryStatus]?.label
+      : null;
+
+  const targetContext = params.checklistItemTitle
+    ? ` on "${params.checklistItemTitle}"`
+    : '';
+  const summary =
+    params.commentText.length > 90
+      ? `${params.commentText.slice(0, 87)}...`
+      : params.commentText;
+  const message = `${params.authorName}${statusLabel ? ` [${statusLabel}]` : ''} commented on evidence${targetContext} for ${params.issue.issueCode}: "${summary}"`;
+
+  // Prevent duplicate unread notifications in a short window or for identical message
+  const existing = await ctx.db
+    .query('notifications')
+    .withIndex('by_user_unread', (q: any) => q.eq('userId', recipientId).eq('read', false))
+    .collect();
+  const now = Date.now();
+  const duplicate = existing.find(
+    (n: any) =>
+      String(n.issueId ?? '') === String(params.issue._id) &&
+      n.type === 'evidence_comment' &&
+      n.message === message &&
+      now - (n.createdAt ?? 0) < 15_000
+  );
+  if (duplicate) return;
+
+  await ctx.db.insert('notifications', {
+    userId: recipientId,
+    issueId: params.issue._id,
+    title: statusLabel ? `Evidence Review: ${statusLabel}` : 'New Evidence Comment',
+    message,
+    type: 'evidence_comment',
+    read: false,
+    createdAt: now,
+  });
+}
+
+export const getIssuePhotoGallery = query({
+  args: {
+    userId: v.id('users'),
+    issueId: v.id('issues'),
+  },
+  handler: async (ctx, args) => {
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+
+    // Read-only gallery access permitted for authorized officers without active GPS check-in
+    const viewer = await authorizeChecklistViewer(ctx, args.userId, issue);
+    const currentCycle = resolveIssueWorkCycle(issue);
+    const activeChecklist = await resolveActiveIssueChecklist(ctx, issue._id, currentCycle);
+
+    const [allIssueChecklists, allIssueEvidences, allChecklistEvidences, visits, comments] =
+      await Promise.all([
+        ctx.db
+          .query('issueChecklists')
+          .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+          .collect(),
+        ctx.db
+          .query('issueEvidence')
+          .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+          .collect(),
+        ctx.db
+          .query('checklistEvidence')
+          .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+          .collect(),
+        ctx.db
+          .query('fieldVisits')
+          .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+          .collect(),
+        ctx.db
+          .query('evidenceComments')
+          .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+          .collect(),
+      ]);
+
+    const itemTitleMap = new Map<string, string>();
+    for (const c of allIssueChecklists) {
+      for (const it of c.items ?? []) {
+        itemTitleMap.set(it.itemId, it.title);
+      }
+    }
+    const visitMap = new Map<string, any>(visits.map((v: any) => [String(v._id), v]));
+    const activeVisit = visits.find((v: any) => v.status === 'active') ?? null;
+
+    const inspectionPurposes = new Set([
+      'site_inspection',
+      'resource_assessment',
+      'follow_up_inspection',
+    ]);
+
+    type GalleryEntry = {
+      storageId: string;
+      primaryAttachmentId: string | null;
+      primaryEvidenceId: string | null;
+      primaryChecklistId: string | null;
+      primaryChecklistItemId: string | null;
+      primaryChecklistItemTitle: string | null;
+      evidenceSource: string;
+      evidenceType: string;
+      workCycle: number;
+      visitId: string | null;
+      visitPurpose: string | null;
+      uploadedAt: number;
+      caption: string | null;
+      isReusedReference: boolean;
+      isHistorical: boolean;
+      categories: Set<string>;
+      checklistAssociations: {
+        attachmentId: string;
+        checklistId: string;
+        checklistItemId: string;
+        checklistItemTitle: string;
+        workCycle: number;
+        evidenceType: string;
+        evidenceSource: string;
+        caption: string | null;
+        uploadedAt: number;
+        visitPurpose: string | null;
+      }[];
+    };
+
+    const galleryMap = new Map<string, GalleryEntry>();
+    const ensureEntry = (sid: string, seed: Partial<GalleryEntry>): GalleryEntry => {
+      const existing = galleryMap.get(sid);
+      if (existing) {
+        if (seed.categories) {
+          for (const cat of seed.categories) existing.categories.add(cat);
+        }
+        if (seed.caption && !existing.caption) existing.caption = seed.caption;
+        if (seed.primaryAttachmentId && !existing.primaryAttachmentId) {
+          existing.primaryAttachmentId = seed.primaryAttachmentId;
+          existing.primaryChecklistId = seed.primaryChecklistId ?? existing.primaryChecklistId;
+          existing.primaryChecklistItemId =
+            seed.primaryChecklistItemId ?? existing.primaryChecklistItemId;
+          existing.primaryChecklistItemTitle =
+            seed.primaryChecklistItemTitle ?? existing.primaryChecklistItemTitle;
+        }
+        if (seed.primaryEvidenceId && !existing.primaryEvidenceId) {
+          existing.primaryEvidenceId = seed.primaryEvidenceId;
+        }
+        if (seed.visitPurpose && !existing.visitPurpose) {
+          existing.visitPurpose = seed.visitPurpose;
+          existing.visitId = seed.visitId ?? existing.visitId;
+        }
+        return existing;
+      }
+      const created: GalleryEntry = {
+        storageId: sid,
+        primaryAttachmentId: seed.primaryAttachmentId ?? null,
+        primaryEvidenceId: seed.primaryEvidenceId ?? null,
+        primaryChecklistId: seed.primaryChecklistId ?? null,
+        primaryChecklistItemId: seed.primaryChecklistItemId ?? null,
+        primaryChecklistItemTitle: seed.primaryChecklistItemTitle ?? null,
+        evidenceSource: seed.evidenceSource ?? 'camera',
+        evidenceType: seed.evidenceType ?? 'checklist',
+        workCycle: seed.workCycle ?? currentCycle,
+        visitId: seed.visitId ?? null,
+        visitPurpose: seed.visitPurpose ?? null,
+        uploadedAt: seed.uploadedAt ?? issue.createdAt ?? Date.now(),
+        caption: seed.caption ?? null,
+        isReusedReference: Boolean(seed.isReusedReference),
+        isHistorical: Boolean(seed.isHistorical),
+        categories: new Set(seed.categories ?? ['all']),
+        checklistAssociations: [],
+      };
+      galleryMap.set(sid, created);
+      return created;
+    };
+
+    // 1. Citizen-Reported Photographs
+    for (const pid of issue.photos ?? []) {
+      const sid = String(pid);
+      ensureEntry(sid, {
+        evidenceSource: 'citizen',
+        evidenceType: 'citizen',
+        workCycle: 1,
+        uploadedAt: issue.createdAt ?? Date.now(),
+        categories: new Set(['all', 'citizen_reported']),
+      });
+    }
+
+    // 2. issueEvidence records (preserves upload cycle, scope, visit purpose, superseded)
+    for (const ev of allIssueEvidences) {
+      if (!ev.storageId) continue;
+      if (ev.uploadStatus !== 'attached' && ev.uploadStatus !== 'superseded') continue;
+      const sid = String(ev.storageId);
+      const visit = ev.visitId ? visitMap.get(String(ev.visitId)) : null;
+      const visitPurpose = visit?.visitPurpose ?? null;
+      const isHist = ev.workCycle < currentCycle || ev.uploadStatus === 'superseded';
+      const cats = new Set<string>(['all']);
+
+      if (ev.evidenceType === 'before') cats.add('before_work');
+      if (ev.evidenceType === 'after') cats.add('after_work');
+      if (ev.evidenceScope === 'checklist_item') cats.add('work_checklist');
+      if (visitPurpose && inspectionPurposes.has(visitPurpose)) cats.add('site_inspection');
+      if (visitPurpose === 'rework' || ev.workCycle > 1) {
+        if (ev.workCycle > 1 || visitPurpose === 'rework') cats.add('rework');
+      }
+      if ((ev.evidenceScope ?? 'field_verification') === 'field_verification' && isHist) {
+        cats.add('previous_verification');
+      }
+      if (isHist) cats.add('historical');
+
+      const entry = ensureEntry(sid, {
+        primaryEvidenceId: String(ev._id),
+        primaryChecklistId: ev.checklistId ? String(ev.checklistId) : null,
+        primaryChecklistItemId: ev.checklistItemId ?? null,
+        primaryChecklistItemTitle: ev.checklistItemId ? itemTitleMap.get(ev.checklistItemId) ?? null : null,
+        evidenceSource: ev.evidenceSource ?? 'camera',
+        evidenceType: ev.evidenceType,
+        workCycle: ev.workCycle,
+        visitId: ev.visitId ? String(ev.visitId) : null,
+        visitPurpose,
+        uploadedAt: ev.attachedAt ?? ev.authorizedAt ?? Date.now(),
+        caption: ev.caption ?? null,
+        isReusedReference: Boolean(ev.isReusedReference),
+        isHistorical: isHist,
+        categories: cats,
+      });
+      if (isHist) entry.isHistorical = true;
+    }
+
+    // 3. Dedicated checklistEvidence rows (including superseded historical checklist rows)
+    for (const ce of allChecklistEvidences) {
+      if (ce.status === 'removed') continue;
+      const sid = String(ce.storageId);
+      const visit = ce.visitId ? visitMap.get(String(ce.visitId)) : null;
+      const visitPurpose = visit?.visitPurpose ?? null;
+      const isHist = ce.workCycle < currentCycle || ce.status === 'superseded';
+      const cats = new Set<string>(['all', 'work_checklist']);
+      if (visitPurpose && inspectionPurposes.has(visitPurpose)) cats.add('site_inspection');
+      if (visitPurpose === 'rework' || ce.workCycle > 1) cats.add('rework');
+      if (isHist) cats.add('historical');
+      const taskTitle = itemTitleMap.get(ce.checklistItemId) ?? 'Checklist Task';
+
+      const entry = ensureEntry(sid, {
+        primaryAttachmentId: String(ce._id),
+        primaryEvidenceId: ce.sourceEvidenceId ? String(ce.sourceEvidenceId) : null,
+        primaryChecklistId: String(ce.checklistId),
+        primaryChecklistItemId: ce.checklistItemId,
+        primaryChecklistItemTitle: taskTitle,
+        evidenceSource: ce.evidenceSource,
+        evidenceType: ce.evidenceType,
+        workCycle: ce.workCycle,
+        visitId: String(ce.visitId),
+        visitPurpose,
+        uploadedAt: ce.uploadedAt ?? ce.attachedAt,
+        caption: ce.caption ?? null,
+        isReusedReference: Boolean(ce.isReusedReference),
+        isHistorical: isHist,
+        categories: cats,
+      });
+
+      entry.checklistAssociations.push({
+        attachmentId: String(ce._id),
+        checklistId: String(ce.checklistId),
+        checklistItemId: ce.checklistItemId,
+        checklistItemTitle: taskTitle,
+        workCycle: ce.workCycle,
+        evidenceType: ce.evidenceType,
+        evidenceSource: ce.evidenceSource,
+        caption: ce.caption ?? null,
+        uploadedAt: ce.uploadedAt ?? ce.attachedAt,
+        visitPurpose,
+      });
+    }
+
+    // 4. Current & Submitted Before/After issue arrays (covers legacy / direct arrays)
+    const isSubmittedState = [
+      'pending_uo_verification',
+      'rework_required',
+      'resolved',
+      'closed',
+    ].includes(String(issue.status ?? '').toLowerCase());
+    for (const sid of (issue.beforePhotos ?? []).map(String)) {
+      const cats = new Set<string>(['all', 'before_work']);
+      if (isSubmittedState || currentCycle > 1) cats.add('previous_verification');
+      if (issue.status === 'rework_required' || currentCycle > 1) cats.add('historical');
+      ensureEntry(sid, {
+        evidenceSource: 'existing_verification',
+        evidenceType: 'before',
+        workCycle: Math.max(1, currentCycle - (issue.status === 'rework_required' ? 1 : 0)),
+        uploadedAt: (issue as any).submissionTimestamp ?? issue.lastReworkRequestedAt ?? issue.createdAt ?? Date.now(),
+        categories: cats,
+      });
+    }
+    for (const sid of (issue.afterPhotos ?? []).map(String)) {
+      const cats = new Set<string>(['all', 'after_work']);
+      if (isSubmittedState || currentCycle > 1) cats.add('previous_verification');
+      if (issue.status === 'rework_required' || currentCycle > 1) cats.add('historical');
+      ensureEntry(sid, {
+        evidenceSource: 'existing_verification',
+        evidenceType: 'after',
+        workCycle: Math.max(1, currentCycle - (issue.status === 'rework_required' ? 1 : 0)),
+        uploadedAt: (issue as any).submissionTimestamp ?? issue.lastReworkRequestedAt ?? issue.createdAt ?? Date.now(),
+        categories: cats,
+      });
+    }
+    for (const sid of (issue.verificationDraft?.beforePhotos ?? []).map(String)) {
+      const cats = new Set<string>(['all', 'before_work']);
+      if (currentCycle > 1) cats.add('rework');
+      ensureEntry(sid, {
+        evidenceSource: issue.verificationDraft?.beforeSource ?? 'camera',
+        evidenceType: 'before',
+        workCycle: issue.verificationDraft?.workCycle ?? currentCycle,
+        uploadedAt: issue.verificationDraft?.updatedAt ?? Date.now(),
+        categories: cats,
+      });
+    }
+    for (const sid of (issue.verificationDraft?.afterPhotos ?? []).map(String)) {
+      const cats = new Set<string>(['all', 'after_work']);
+      if (currentCycle > 1) cats.add('rework');
+      ensureEntry(sid, {
+        evidenceSource: issue.verificationDraft?.afterSource ?? 'camera',
+        evidenceType: 'after',
+        workCycle: issue.verificationDraft?.workCycle ?? currentCycle,
+        uploadedAt: issue.verificationDraft?.updatedAt ?? Date.now(),
+        categories: cats,
+      });
+    }
+
+    const rawEntries = Array.from(galleryMap.values()).sort(
+      (a, b) => (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0)
+    );
+
+    const photos = await Promise.all(
+      rawEntries.map(async (entry) => {
+        const imageUrl = await ctx.storage.getUrl(entry.storageId as Id<'_storage'>);
+        const metrics = computeEvidenceCommentMetrics(comments, {
+          storageId: entry.storageId,
+        });
+        return {
+          storageId: entry.storageId,
+          imageUrl,
+          primaryAttachmentId: entry.primaryAttachmentId,
+          primaryEvidenceId: entry.primaryEvidenceId,
+          primaryChecklistId: entry.primaryChecklistId,
+          primaryChecklistItemId: entry.primaryChecklistItemId,
+          primaryChecklistItemTitle: entry.primaryChecklistItemTitle,
+          evidenceSource: entry.evidenceSource,
+          evidenceType: entry.evidenceType,
+          workCycle: entry.workCycle,
+          visitId: entry.visitId,
+          visitPurpose: entry.visitPurpose,
+          uploadedAt: entry.uploadedAt,
+          caption: entry.caption,
+          isReusedReference: entry.isReusedReference,
+          isHistorical: entry.isHistorical,
+          categories: Array.from(entry.categories),
+          checklistAssociations: entry.checklistAssociations,
+          commentCount: metrics.commentCount,
+          unreadCommentCount: metrics.unreadCommentCount,
+          latestAdvisoryStatus: metrics.latestAdvisoryStatus,
+        };
+      })
+    );
+
+    const CATEGORY_ORDER: { key: string; label: string }[] = [
+      { key: 'all', label: 'All Photographs' },
+      { key: 'citizen_reported', label: 'Citizen-Reported' },
+      { key: 'before_work', label: 'Before Work' },
+      { key: 'after_work', label: 'After Work' },
+      { key: 'work_checklist', label: 'Work Checklist' },
+      { key: 'site_inspection', label: 'Site Inspection' },
+      { key: 'previous_verification', label: 'Previous Verification' },
+      { key: 'rework', label: 'Rework' },
+      { key: 'historical', label: 'Historical Evidence' },
+    ];
+
+    const categories = CATEGORY_ORDER.map((cat) => {
+      const count =
+        cat.key === 'all'
+          ? photos.length
+          : photos.filter((p) => p.categories.includes(cat.key)).length;
+      return { ...cat, count };
+    }).filter((cat) => cat.key === 'all' || cat.count > 0);
+
+    // Build item-grouped Checklist Evidence Review payload
+    const photoUrlByStorage = new Map(photos.map((p) => [p.storageId, p.imageUrl]));
+    const activeRows = activeChecklist
+      ? allChecklistEvidences.filter(
+          (ce: any) => ce.status === 'active' && String(ce.checklistId) === String(activeChecklist._id)
+        )
+      : [];
+
+    const checklistReviewItems = (activeChecklist?.items ?? []).map((item: any) => {
+      const matchingRows = activeRows.filter((r: any) => r.checklistItemId === item.itemId);
+      const attachedPhotos = matchingRows.map((row: any) => {
+        const metrics = computeEvidenceCommentMetrics(comments, {
+          storageId: String(row.storageId),
+          attachmentId: String(row._id),
+          checklistItemId: item.itemId,
+        });
+        const visit = row.visitId ? visitMap.get(String(row.visitId)) : null;
+        return {
+          attachmentId: String(row._id),
+          storageId: String(row.storageId),
+          imageUrl: photoUrlByStorage.get(String(row.storageId)) ?? null,
+          evidenceSource: row.evidenceSource,
+          evidenceType: row.evidenceType,
+          uploadedAt: row.uploadedAt ?? row.attachedAt,
+          caption: row.caption ?? null,
+          workCycle: row.workCycle,
+          visitId: String(row.visitId),
+          visitPurpose: visit?.visitPurpose ?? null,
+          checklistId: String(row.checklistId),
+          checklistItemId: item.itemId,
+          checklistItemTitle: item.title,
+          isReusedReference: Boolean(row.isReusedReference),
+          commentCount: metrics.commentCount,
+          unreadCommentCount: metrics.unreadCommentCount,
+          advisoryStatus: metrics.latestAdvisoryStatus,
+        };
+      });
+
+      const requiresPhoto =
+        item.evidenceRequirement === 'before_photo' ||
+        item.evidenceRequirement === 'after_photo' ||
+        item.evidenceRequirement === 'both';
+      const minRequiredCount =
+        item.minPhotos ?? (item.evidenceRequirement === 'both' ? 2 : requiresPhoto ? 1 : 0);
+      const totalCommentCount = attachedPhotos.reduce((s: number, p: any) => s + p.commentCount, 0);
+      const unreadCommentCount = attachedPhotos.reduce(
+        (s: number, p: any) => s + p.unreadCommentCount,
+        0
+      );
+      const hasAttentionPhoto = attachedPhotos.some(
+        (p: any) =>
+          p.advisoryStatus === 'clarification_requested' ||
+          p.advisoryStatus === 'additional_evidence_requested'
+      );
+      const isMissingEvidence = requiresPhoto && attachedPhotos.length < minRequiredCount;
+
+      return {
+        itemId: item.itemId,
+        title: item.title,
+        description: item.description ?? '',
+        phase: item.phase,
+        required: Boolean(item.required),
+        status: item.status,
+        evidenceRequirement: item.evidenceRequirement,
+        minRequiredCount,
+        attachedCount: attachedPhotos.length,
+        completionNotes: item.completionNotes ?? null,
+        blockedReason: item.blockedReason ?? null,
+        attachedPhotos,
+        totalCommentCount,
+        unreadCommentCount,
+        hasAttentionPhoto,
+        isMissingEvidence,
+      };
+    });
+
+    const totalComments = comments.length;
+    const unreadComments = comments.filter(
+      (c: any) => c.authorRole !== 'field_officer' && !c.readByFieldOfficerAt
+    ).length;
+    const attentionCount = checklistReviewItems.filter(
+      (i: any) => i.hasAttentionPhoto || i.isMissingEvidence
+    ).length;
+
+    return {
+      issueId: issue._id,
+      issueCode: issue.issueCode,
+      issueTitle: issue.title,
+      issueStatus: issue.status,
+      currentWorkCycle: currentCycle,
+      viewerRole: viewer.role,
+      hasActiveCheckIn: Boolean(activeVisit),
+      totalUniqueCount: photos.length,
+      totalComments,
+      unreadComments,
+      attentionCount,
+      categories,
+      photos,
+      checklistId: activeChecklist?._id ?? null,
+      checklistStatus: activeChecklist?.status ?? null,
+      checklistReviewItems,
+    };
+  },
+});
+
+export const getEvidenceComments = query({
+  args: {
+    userId: v.id('users'),
+    issueId: v.id('issues'),
+    storageId: v.optional(v.string()),
+    attachmentId: v.optional(v.id('checklistEvidence')),
+    checklistItemId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+
+    const viewer = await authorizeChecklistViewer(ctx, args.userId, issue);
+
+    const raw = args.storageId
+      ? await ctx.db
+          .query('evidenceComments')
+          .withIndex('by_issue_storage', (q: any) =>
+            q.eq('issueId', issue._id).eq('storageId', args.storageId)
+          )
+          .collect()
+      : await ctx.db
+          .query('evidenceComments')
+          .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+          .collect();
+
+    const { matching, latestAdvisoryStatus } = computeEvidenceCommentMetrics(raw, {
+      storageId: args.storageId ?? null,
+      attachmentId: args.attachmentId ? String(args.attachmentId) : null,
+      checklistItemId: args.checklistItemId ?? null,
+    });
+
+    return {
+      comments: matching,
+      latestAdvisoryStatus,
+      canAddComment: true,
+      canSetAdvisoryStatus: viewer.role !== 'field_officer',
+      viewerRole: viewer.role,
+    };
+  },
+});
+
+export const addEvidenceComment = mutation({
+  args: {
+    userId: v.id('users'),
+    issueId: v.id('issues'),
+    storageId: v.string(),
+    commentText: v.string(),
+    attachmentId: v.optional(v.id('checklistEvidence')),
+    checklistId: v.optional(v.id('issueChecklists')),
+    checklistItemId: v.optional(v.string()),
+    parentCommentId: v.optional(v.id('evidenceComments')),
+    advisoryStatus: v.optional(evidenceAdvisoryStatusValidator),
+  },
+  handler: async (ctx, args) => {
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+
+    // No active GPS check-in required: viewing/commenting is communication, not field mutation
+    const viewer = await authorizeChecklistViewer(ctx, args.userId, issue);
+
+    const validStorageMap = await resolveAuthorizedIssueStorageMap(ctx, issue);
+    const ownedMeta = validStorageMap.get(String(args.storageId));
+    if (!ownedMeta) {
+      throw new ConvexError('Unauthorized: photograph does not belong to this issue.');
+    }
+
+    const cleanComment = sanitizeItemText(
+      args.commentText,
+      WORK_CHECKLIST_POLICY.MAX_EVIDENCE_COMMENT_LENGTH
+    );
+    if (cleanComment.length < WORK_CHECKLIST_POLICY.MIN_EVIDENCE_COMMENT_LENGTH) {
+      throw new ConvexError(
+        `Comment must be at least ${WORK_CHECKLIST_POLICY.MIN_EVIDENCE_COMMENT_LENGTH} characters.`
+      );
+    }
+
+    if (args.advisoryStatus && viewer.role === 'field_officer') {
+      throw new ConvexError(
+        'Only Unit Officers or Administrators may update evidence review indicators.'
+      );
+    }
+
+    let attachmentId = args.attachmentId ?? ownedMeta.attachmentId;
+    let checklistId = args.checklistId ?? ownedMeta.checklistId;
+    let checklistItemId = args.checklistItemId ?? ownedMeta.checklistItemId;
+    let workCycle = ownedMeta.workCycle ?? resolveIssueWorkCycle(issue);
+
+    if (args.attachmentId) {
+      const att = await ctx.db.get(args.attachmentId);
+      if (!att || String(att.issueId) !== String(issue._id) || String(att.storageId) !== String(args.storageId)) {
+        throw new ConvexError('Invalid checklist attachment context for comment.');
+      }
+      attachmentId = att._id;
+      checklistId = att.checklistId;
+      checklistItemId = att.checklistItemId;
+      workCycle = att.workCycle;
+    }
+
+    if (args.parentCommentId) {
+      const parent = await ctx.db.get(args.parentCommentId);
+      if (!parent || String(parent.issueId) !== String(issue._id) || String(parent.storageId) !== String(args.storageId)) {
+        throw new ConvexError('Invalid parent comment reference.');
+      }
+    }
+
+    let checklistItemTitle: string | undefined;
+    if (checklistId && checklistItemId) {
+      const cl = await ctx.db.get(checklistId);
+      const found = (cl?.items ?? []).find((i: any) => i.itemId === checklistItemId);
+      if (found?.title) checklistItemTitle = found.title;
+    } else if (checklistItemId) {
+      const checklists = await ctx.db
+        .query('issueChecklists')
+        .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+        .collect();
+      for (const cl of checklists) {
+        const found = (cl.items ?? []).find((i: any) => i.itemId === checklistItemId);
+        if (found?.title) {
+          checklistItemTitle = found.title;
+          break;
+        }
+      }
+    }
+
+    const now = Date.now();
+    const authorName = viewer.user.fullName || viewer.officer?.fullName || 'Officer';
+    const commentId = await ctx.db.insert('evidenceComments', {
+      issueId: issue._id,
+      storageId: String(args.storageId),
+      attachmentId: attachmentId ?? undefined,
+      evidenceId: ownedMeta.evidenceId ?? undefined,
+      checklistId: checklistId ?? undefined,
+      checklistItemId: checklistItemId ?? undefined,
+      checklistItemTitle,
+      workCycle,
+      authorUserId: viewer.user._id,
+      authorName,
+      authorRole: viewer.role,
+      commentText: cleanComment,
+      parentCommentId: args.parentCommentId ?? undefined,
+      advisoryStatus: args.advisoryStatus ?? undefined,
+      isEdited: false,
+      editHistory: [],
+      readByFieldOfficerAt: viewer.role === 'field_officer' ? now : undefined,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    if (viewer.role !== 'field_officer') {
+      await notifyFieldOfficerAboutEvidenceComment(ctx, {
+        issue,
+        authorName,
+        storageId: String(args.storageId),
+        checklistItemTitle,
+        advisoryStatus: args.advisoryStatus,
+        commentText: cleanComment,
+      });
+    }
+
+    await auditIssueActionMobile(ctx, {
+      issue,
+      performedByUserId: viewer.user._id,
+      performerRole: viewer.role,
+      action: 'evidence_comment_added',
+      actionCategory: 'verification',
+      newValue: {
+        commentId: String(commentId),
+        storageId: String(args.storageId),
+        checklistItemId: checklistItemId ?? null,
+        advisoryStatus: args.advisoryStatus ?? null,
+      },
+      description: `${authorName} commented on evidence${checklistItemTitle ? ` (${checklistItemTitle})` : ''} for ${issue.issueCode}.`,
+    });
+
+    return await ctx.db.get(commentId);
+  },
+});
+
+export const updateEvidenceAdvisoryStatus = mutation({
+  args: {
+    userId: v.id('users'),
+    issueId: v.id('issues'),
+    storageId: v.string(),
+    advisoryStatus: evidenceAdvisoryStatusValidator,
+    attachmentId: v.optional(v.id('checklistEvidence')),
+    checklistId: v.optional(v.id('issueChecklists')),
+    checklistItemId: v.optional(v.string()),
+    note: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+
+    const viewer = await authorizeChecklistViewer(ctx, args.userId, issue);
+    if (viewer.role === 'field_officer') {
+      throw new ConvexError('Only Unit Officers or Administrators can update evidence indicators.');
+    }
+
+    const validStorageMap = await resolveAuthorizedIssueStorageMap(ctx, issue);
+    const ownedMeta = validStorageMap.get(String(args.storageId));
+    if (!ownedMeta) {
+      throw new ConvexError('Unauthorized: photograph does not belong to this issue.');
+    }
+
+    let attachmentId = args.attachmentId ?? ownedMeta.attachmentId;
+    let checklistId = args.checklistId ?? ownedMeta.checklistId;
+    let checklistItemId = args.checklistItemId ?? ownedMeta.checklistItemId;
+    let workCycle = ownedMeta.workCycle ?? resolveIssueWorkCycle(issue);
+
+    if (args.attachmentId) {
+      const att = await ctx.db.get(args.attachmentId);
+      if (!att || String(att.issueId) !== String(issue._id) || String(att.storageId) !== String(args.storageId)) {
+        throw new ConvexError('Invalid checklist attachment reference.');
+      }
+      attachmentId = att._id;
+      checklistId = att.checklistId;
+      checklistItemId = att.checklistItemId;
+      workCycle = att.workCycle;
+    }
+
+    let checklistItemTitle: string | undefined;
+    if (checklistId && checklistItemId) {
+      const cl = await ctx.db.get(checklistId);
+      const found = (cl?.items ?? []).find((i: any) => i.itemId === checklistItemId);
+      if (found?.title) checklistItemTitle = found.title;
+    }
+
+    const now = Date.now();
+    const authorName = viewer.user.fullName || viewer.officer?.fullName || 'Unit Officer';
+    const label = EVIDENCE_ADVISORY_STATUS_META[args.advisoryStatus]?.label ?? args.advisoryStatus;
+    const cleanNote = args.note
+      ? sanitizeItemText(args.note, WORK_CHECKLIST_POLICY.MAX_EVIDENCE_COMMENT_LENGTH)
+      : '';
+    const commentText =
+      cleanNote.length >= WORK_CHECKLIST_POLICY.MIN_EVIDENCE_COMMENT_LENGTH
+        ? cleanNote
+        : `Advisory status updated to: ${label}.`;
+
+    const commentId = await ctx.db.insert('evidenceComments', {
+      issueId: issue._id,
+      storageId: String(args.storageId),
+      attachmentId: attachmentId ?? undefined,
+      evidenceId: ownedMeta.evidenceId ?? undefined,
+      checklistId: checklistId ?? undefined,
+      checklistItemId: checklistItemId ?? undefined,
+      checklistItemTitle,
+      workCycle,
+      authorUserId: viewer.user._id,
+      authorName,
+      authorRole: viewer.role,
+      commentText,
+      advisoryStatus: args.advisoryStatus,
+      isEdited: false,
+      editHistory: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    if (
+      args.advisoryStatus === 'clarification_requested' ||
+      args.advisoryStatus === 'additional_evidence_requested'
+    ) {
+      await notifyFieldOfficerAboutEvidenceComment(ctx, {
+        issue,
+        authorName,
+        storageId: String(args.storageId),
+        checklistItemTitle,
+        advisoryStatus: args.advisoryStatus,
+        commentText,
+      });
+    }
+
+    await auditIssueActionMobile(ctx, {
+      issue,
+      performedByUserId: viewer.user._id,
+      performerRole: viewer.role,
+      action: 'evidence_advisory_status_updated',
+      actionCategory: 'verification',
+      newValue: {
+        commentId: String(commentId),
+        storageId: String(args.storageId),
+        advisoryStatus: args.advisoryStatus,
+      },
+      description: `${authorName} marked evidence${checklistItemTitle ? ` (${checklistItemTitle})` : ''} as ${label} on ${issue.issueCode}.`,
+    });
+
+    return { success: true, advisoryStatus: args.advisoryStatus, commentId };
+  },
+});
+
+export const editEvidenceComment = mutation({
+  args: {
+    userId: v.id('users'),
+    commentId: v.id('evidenceComments'),
+    commentText: v.string(),
+    advisoryStatus: v.optional(evidenceAdvisoryStatusValidator),
+  },
+  handler: async (ctx, args) => {
+    const comment = await ctx.db.get(args.commentId);
+    if (!comment) throw new ConvexError('Comment not found.');
+
+    const issue = await ctx.db.get(comment.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+
+    const viewer = await authorizeChecklistViewer(ctx, args.userId, issue);
+    if (String(comment.authorUserId) !== String(viewer.user._id)) {
+      throw new ConvexError('Unauthorized: you may only edit your own comments.');
+    }
+
+    const cleanComment = sanitizeItemText(
+      args.commentText,
+      WORK_CHECKLIST_POLICY.MAX_EVIDENCE_COMMENT_LENGTH
+    );
+    if (cleanComment.length < WORK_CHECKLIST_POLICY.MIN_EVIDENCE_COMMENT_LENGTH) {
+      throw new ConvexError(
+        `Comment must be at least ${WORK_CHECKLIST_POLICY.MIN_EVIDENCE_COMMENT_LENGTH} characters.`
+      );
+    }
+
+    if (args.advisoryStatus && viewer.role === 'field_officer') {
+      throw new ConvexError('Field Officers cannot modify advisory review statuses.');
+    }
+
+    const now = Date.now();
+    const editHistory = [...(comment.editHistory ?? [])];
+    if (comment.commentText !== cleanComment) {
+      editHistory.push({
+        previousText: comment.commentText,
+        editedAt: now,
+      });
+    }
+
+    await ctx.db.patch(comment._id, {
+      commentText: cleanComment,
+      advisoryStatus: args.advisoryStatus ?? comment.advisoryStatus,
+      isEdited: true,
+      editHistory,
+      updatedAt: now,
+    });
+
+    await auditIssueActionMobile(ctx, {
+      issue,
+      performedByUserId: viewer.user._id,
+      performerRole: viewer.role,
+      action: 'evidence_comment_edited',
+      actionCategory: 'verification',
+      oldValue: { commentText: comment.commentText },
+      newValue: { commentText: cleanComment },
+      description: `Edited evidence comment on ${issue.issueCode}.`,
+    });
+
+    return await ctx.db.get(comment._id);
+  },
+});
+
+export const markEvidenceCommentsRead = mutation({
+  args: {
+    userId: v.id('users'),
+    issueId: v.id('issues'),
+    storageId: v.optional(v.string()),
+    attachmentId: v.optional(v.id('checklistEvidence')),
+  },
+  handler: async (ctx, args) => {
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new ConvexError('Issue not found.');
+
+    const viewer = await authorizeChecklistViewer(ctx, args.userId, issue);
+    if (viewer.role !== 'field_officer') {
+      return { markedCount: 0 };
+    }
+
+    const comments = args.storageId
+      ? await ctx.db
+          .query('evidenceComments')
+          .withIndex('by_issue_storage', (q: any) =>
+            q.eq('issueId', issue._id).eq('storageId', args.storageId)
+          )
+          .collect()
+      : await ctx.db
+          .query('evidenceComments')
+          .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
+          .collect();
+
+    const now = Date.now();
+    let markedCount = 0;
+    for (const c of comments) {
+      if (
+        c.authorRole !== 'field_officer' &&
+        !c.readByFieldOfficerAt &&
+        doesCommentMatchTarget(c, {
+          storageId: args.storageId ?? null,
+          attachmentId: args.attachmentId ? String(args.attachmentId) : null,
+        })
+      ) {
+        await ctx.db.patch(c._id, { readByFieldOfficerAt: now });
+        markedCount += 1;
+      }
+    }
+
+    return { markedCount };
   },
 });
 

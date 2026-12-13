@@ -1581,3 +1581,217 @@ test('V2.3.2 Multi-photo Before/After verification, bulk existing reuse, partial
   assert.equal(reworkBefore.added[0].evidenceSource, 'rework_carry_forward');
   assert.ok(reworkVisit.visitId);
 });
+
+test('V2.3.3 Photo Gallery read-only browsing without GPS check-in, deduplication, and Evidence Comments & Advisory Review', async () => {
+  const db = new InMemoryChecklistDb();
+  seedCoreActors(db);
+
+  const issueId = db.seed('issues', 'v233_main_issue', {
+    issueCode: 'RD-2026-233',
+    title: 'Road crack sealing',
+    description: 'Seal surface cracks along main avenue.',
+    category: 'road',
+    department: 'road',
+    city: 'AlphaCity',
+    priority: 'medium',
+    status: 'in_progress',
+    reportedBy: 'user_citizen',
+    assignedUnitOfficer: 'user_uo_1',
+    assignedFieldOfficer: 'user_fo_1',
+    latitude: 22.5726,
+    longitude: 88.3639,
+    workCycle: 1,
+    reopenCount: 0,
+    isReopened: false,
+    beforePhotos: [],
+    afterPhotos: [],
+  });
+  const otherIssueId = db.seed('issues', 'v233_other_issue', {
+    issueCode: 'RD-OTHER-999',
+    title: 'Other city road issue',
+    description: 'Other issue',
+    category: 'road',
+    department: 'road',
+    city: 'AlphaCity',
+    priority: 'low',
+    status: 'in_progress',
+    latitude: 22.58,
+    longitude: 88.37,
+    assignedUnitOfficer: 'user_uo_1',
+    assignedFieldOfficer: 'user_fo_2',
+    workCycle: 1,
+  });
+
+  db.seed('_storage', 'v233_citizen_p1', { contentType: 'image/jpeg', size: 10000 });
+  db.seed('_storage', 'v233_chk_p1', { contentType: 'image/jpeg', size: 15000 });
+  db.seed('_storage', 'v233_other_p1', { contentType: 'image/jpeg', size: 15000 });
+  await db.patch(issueId, {
+    photos: ['v233_citizen_p1'],
+    beforePhotos: ['v233_chk_p1'],
+    workCycle: 1,
+  });
+  await db.patch(otherIssueId, { photos: ['v233_other_p1'] });
+
+  const draft = await handlerOf(workChecklists.createChecklistFromTemplate)(makeCtx(db), {
+    userId: 'user_uo_1',
+    issueId,
+  });
+  const approved = await handlerOf(workChecklists.approveIssueChecklist)(makeCtx(db), {
+    userId: 'user_uo_1',
+    checklistId: draft._id,
+  });
+  const afterItem = approved.items.find((i: any) => i.evidenceRequirement === 'after_photo');
+  assert.ok(afterItem);
+
+  // Check in to upload checklist photo, reuse it, then check out so officer has NO active check-in
+  const visit = await handlerOf(fieldVisits.checkInToIssue)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    accuracy: 10,
+    visitPurpose: 'continue_work',
+  });
+  const auth = await handlerOf(workChecklists.authorizeChecklistEvidenceUpload)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItem.itemId,
+    evidenceSource: 'camera',
+  });
+  const attached = await handlerOf(workChecklists.attachChecklistUploadedEvidence)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItem.itemId,
+    evidenceId: auth.evidenceId,
+    storageId: 'v233_chk_p1',
+    caption: 'Compact finish angle',
+  });
+
+  await handlerOf(workChecklists.updateChecklistItemProgress)(makeCtx(db), {
+    userId: 'user_fo_1',
+    checklistId: approved._id,
+    itemId: afterItem.itemId,
+    status: 'completed',
+    completionNotes: 'After repair photograph captured.',
+  });
+  await handlerOf(fieldVisits.checkOutFromIssue)(makeCtx(db), {
+    userId: 'user_fo_1',
+    visitId: visit.visitId,
+    latitude: 22.5726,
+    longitude: 88.3639,
+    accuracy: 10,
+    visitOutcome: 'partial_work_completed',
+    checkOutNotes: 'Finished shift cleanly.',
+  });
+
+  // 1. Read-only Photo Gallery accessible WITHOUT active check-in, deduplicates v233_chk_p1 across All Photographs
+  const foGallery = await handlerOf(workChecklists.getIssuePhotoGallery)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+  });
+  assert.equal(foGallery.hasActiveCheckIn, false);
+  assert.equal(foGallery.totalUniqueCount, 2); // citizen photo + checklist/before photo deduplicated
+  const chkEntry = foGallery.photos.find((p: any) => p.storageId === 'v233_chk_p1');
+  assert.ok(chkEntry);
+  assert.ok(chkEntry.categories.includes('before_work'));
+  assert.ok(chkEntry.categories.includes('work_checklist'));
+  assert.ok(!foGallery.photos.some((p: any) => p.storageId === 'v233_other_p1'));
+
+  // Empty categories omitted
+  assert.ok(!foGallery.categories.some((c: any) => c.key === 'rework'));
+
+  // Unauthorized officer blocked from gallery
+  await assert.rejects(
+    handlerOf(workChecklists.getIssuePhotoGallery)(makeCtx(db), {
+      userId: 'user_fo_2',
+      issueId,
+    }),
+    /Unauthorized/i
+  );
+
+  // 2. Unit Officer adds comment + Clarification Requested indicator on checklist attachment
+  const uoComment = await handlerOf(workChecklists.addEvidenceComment)(makeCtx(db), {
+    userId: 'user_uo_1',
+    issueId,
+    storageId: 'v233_chk_p1',
+    attachmentId: attached.attachmentId,
+    commentText: 'Please provide a wider angle showing both road shoulders.',
+    advisoryStatus: 'clarification_requested',
+  });
+  assert.equal(uoComment.advisoryStatus, 'clarification_requested');
+  assert.equal(uoComment.checklistItemId, afterItem.itemId);
+  assert.equal(uoComment.workCycle, 1);
+
+  // Duplicate/unowned storageId rejected cleanly
+  await assert.rejects(
+    handlerOf(workChecklists.addEvidenceComment)(makeCtx(db), {
+      userId: 'user_uo_1',
+      issueId,
+      storageId: 'v233_other_p1',
+      commentText: 'Should fail cross-issue attachment access.',
+    }),
+    /does not belong to this issue/i
+  );
+
+  // Notification sent to assigned Field Officer
+  const foNotifs = db.all('notifications').filter((n) => n.userId === 'user_fo_1' && n.type === 'evidence_comment');
+  assert.equal(foNotifs.length, 1);
+
+  // 3. Field Officer reads comments & replies WITHOUT active check-in, cannot override advisory indicator or edit UO comment
+  const commentsBeforeRead = await handlerOf(workChecklists.getEvidenceComments)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    storageId: 'v233_chk_p1',
+    attachmentId: attached.attachmentId,
+  });
+  assert.equal(commentsBeforeRead.comments.length, 1);
+  assert.equal(commentsBeforeRead.latestAdvisoryStatus, 'clarification_requested');
+
+  await assert.rejects(
+    handlerOf(workChecklists.addEvidenceComment)(makeCtx(db), {
+      userId: 'user_fo_1',
+      issueId,
+      storageId: 'v233_chk_p1',
+      attachmentId: attached.attachmentId,
+      commentText: 'Trying to mark reviewed myself.',
+      advisoryStatus: 'reviewed',
+    }),
+    /Only Unit Officers/i
+  );
+
+  await assert.rejects(
+    handlerOf(workChecklists.editEvidenceComment)(makeCtx(db), {
+      userId: 'user_fo_1',
+      commentId: uoComment._id,
+      commentText: 'Tampering with UO comment.',
+    }),
+    /only edit your own/i
+  );
+
+  const foReply = await handlerOf(workChecklists.addEvidenceComment)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    storageId: 'v233_chk_p1',
+    attachmentId: attached.attachmentId,
+    parentCommentId: uoComment._id,
+    commentText: 'Acknowledged, captured wider daylight angle on site.',
+  });
+  assert.equal(foReply.parentCommentId, uoComment._id);
+
+  // FO marks UO comment read & edits own reply
+  const readRes = await handlerOf(workChecklists.markEvidenceCommentsRead)(makeCtx(db), {
+    userId: 'user_fo_1',
+    issueId,
+    storageId: 'v233_chk_p1',
+    attachmentId: attached.attachmentId,
+  });
+  assert.equal(readRes.markedCount, 1);
+
+  const edited = await handlerOf(workChecklists.editEvidenceComment)(makeCtx(db), {
+    userId: 'user_fo_1',
+    commentId: foReply._id,
+    commentText: 'Acknowledged, wider angle photo ready for review.',
+  });
+  assert.equal(edited.isEdited, true);
+  assert.equal(edited.editHistory.length, 1);
+});

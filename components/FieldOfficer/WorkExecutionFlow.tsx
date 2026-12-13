@@ -1976,6 +1976,8 @@ export default function WorkExecutionFlow({
         visible={Boolean(previewState)}
         images={previewState?.images ?? []}
         initialIndex={previewState?.initialIndex ?? 0}
+        issueId={issueId as Id<'issues'>}
+        userId={userId}
         canEditCaption={false}
         canRemove={Boolean(previewState && canCaptureNewEvidence)}
         onClose={() => setPreviewState(null)}

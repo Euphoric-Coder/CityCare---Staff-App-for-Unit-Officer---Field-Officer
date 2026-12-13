@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -48,6 +48,8 @@ interface WorkChecklistReviewCardProps {
   userId?: Id<'users'>;
   issueStatus?: string;
   onApproved?: () => void;
+  onOpenEvidenceReview?: () => void;
+  onRegisterControls?: (controls: { expand: () => void }) => void;
 }
 
 const EVIDENCE_OPTIONS: Array<{ value: ChecklistEvidenceRequirement; label: string }> = [
@@ -71,9 +73,15 @@ export default function WorkChecklistReviewCard({
   userId,
   issueStatus,
   onApproved,
+  onOpenEvidenceReview,
+  onRegisterControls,
 }: WorkChecklistReviewCardProps) {
   const isDark = useColorScheme() === 'dark';
   const [expanded, setExpanded] = useState(true);
+
+  useEffect(() => {
+    onRegisterControls?.({ expand: () => setExpanded(true) });
+  }, [onRegisterControls]);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
 
@@ -829,21 +837,27 @@ export default function WorkChecklistReviewCard({
                                   key={String(att._id)}
                                   activeOpacity={0.85}
                                   onPress={() => {
-                                    const viewables: PreviewImageMeta[] = attachedList
-                                      .filter((a: any) => Boolean(a.imageUrl))
-                                      .map((a: any) => ({
-                                        uri: a.imageUrl as string,
-                                        storageId: String(a.storageId),
-                                        label: item.title,
-                                        evidenceSource: a.evidenceSource,
-                                        evidenceType: a.evidenceType,
-                                        uploadedAt: a.uploadedAt,
-                                        visitPurpose: a.visitPurpose,
-                                        checklistItemTitle: item.title,
-                                        caption: a.caption,
-                                        isReusedReference: Boolean(a.isReusedReference),
-                                        workCycle: a.workCycle,
-                                      }));
+                                      const viewables: PreviewImageMeta[] = attachedList
+                                        .filter((a: any) => Boolean(a.imageUrl))
+                                        .map((a: any) => ({
+                                          uri: a.imageUrl as string,
+                                          storageId: String(a.storageId),
+                                          attachmentId: String(a._id),
+                                          checklistId: String(a.checklistId ?? checklist._id),
+                                          checklistItemId: item.itemId,
+                                          label: item.title,
+                                          evidenceSource: a.evidenceSource,
+                                          evidenceType: a.evidenceType,
+                                          uploadedAt: a.uploadedAt,
+                                          visitPurpose: a.visitPurpose,
+                                          checklistItemTitle: item.title,
+                                          caption: a.caption,
+                                          isReusedReference: Boolean(a.isReusedReference),
+                                          workCycle: a.workCycle,
+                                          advisoryStatus: a.advisoryStatus,
+                                          commentCount: a.commentCount ?? 0,
+                                          unreadCommentCount: a.unreadCommentCount ?? 0,
+                                        }));
                                     const idx = viewables.findIndex(
                                       (v) => v.storageId === String(att.storageId)
                                     );
@@ -885,6 +899,35 @@ export default function WorkChecklistReviewCard({
                   </View>
                 );
               })}
+
+                  {onOpenEvidenceReview && isApprovedOrActive && (
+                    <TouchableOpacity
+                      onPress={onOpenEvidenceReview}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                        borderRadius: 11,
+                        borderWidth: 1,
+                        borderColor: 'rgba(16,185,129,0.4)',
+                        backgroundColor: isDark ? 'rgba(16,185,129,0.14)' : '#ECFDF5',
+                      }}>
+                      <Camera size={14} color="#10B981" />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: isDark ? '#6EE7B7' : '#047857',
+                        }}>
+                        Evidence Review
+                        {(data?.checklistEvidenceCommentSummary?.totalComments ?? 0) > 0
+                          ? ` (${data?.checklistEvidenceCommentSummary?.totalComments})`
+                          : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
 
               {/* Footer Actions */}
               {!isTerminal && (
@@ -1250,6 +1293,8 @@ export default function WorkChecklistReviewCard({
         visible={Boolean(previewState)}
         images={previewState?.images ?? []}
         initialIndex={previewState?.initialIndex ?? 0}
+        issueId={issueId}
+        userId={userId}
         canEditCaption={false}
         canRemove={false}
         onClose={() => setPreviewState(null)}

@@ -18,6 +18,12 @@ export type EvidenceSourceType =
 
 export type EvidenceClassType = 'before' | 'after' | 'checklist';
 
+export type EvidenceAdvisoryStatus =
+  | 'not_reviewed'
+  | 'reviewed'
+  | 'clarification_requested'
+  | 'additional_evidence_requested';
+
 export type ChecklistAttachmentMeta = {
   attachmentId: string;
   storageId: string;
@@ -129,6 +135,8 @@ export const WORK_CHECKLIST_POLICY = {
   MAX_CONCURRENT_EVIDENCE_UPLOADS: 2,
   EVIDENCE_LIBRARY_DEFAULT_LIMIT: 50,
   MAX_EVIDENCE_CAPTION_LENGTH: 160,
+  MIN_EVIDENCE_COMMENT_LENGTH: 2,
+  MAX_EVIDENCE_COMMENT_LENGTH: 600,
   MAX_EVIDENCE_FILE_SIZE_BYTES: 8 * 1024 * 1024,
   ALLOWED_EVIDENCE_MIME_TYPES: [
     'image/jpeg',
@@ -140,7 +148,52 @@ export const WORK_CHECKLIST_POLICY = {
   ] as readonly string[],
 } as const;
 
-export const CHECKLIST_PHASES: Array<{ value: ChecklistPhase; label: string; shortLabel: string }> = [
+export const EVIDENCE_ADVISORY_STATUS_META: Record<
+  EvidenceAdvisoryStatus,
+  {
+    value: EvidenceAdvisoryStatus;
+    label: string;
+    shortLabel: string;
+    color: string;
+    bgLight: string;
+    bgDark: string;
+  }
+> = {
+  not_reviewed: {
+    value: 'not_reviewed',
+    label: 'Not Reviewed',
+    shortLabel: 'Not Reviewed',
+    color: '#64748B',
+    bgLight: '#F1F5F9',
+    bgDark: 'rgba(100,116,139,0.2)',
+  },
+  reviewed: {
+    value: 'reviewed',
+    label: 'Reviewed',
+    shortLabel: 'Reviewed',
+    color: '#10B981',
+    bgLight: '#D1FAE5',
+    bgDark: 'rgba(16,185,129,0.2)',
+  },
+  clarification_requested: {
+    value: 'clarification_requested',
+    label: 'Clarification Requested',
+    shortLabel: 'Clarification',
+    color: '#F59E0B',
+    bgLight: '#FEF3C7',
+    bgDark: 'rgba(245,158,11,0.2)',
+  },
+  additional_evidence_requested: {
+    value: 'additional_evidence_requested',
+    label: 'Additional Evidence Requested',
+    shortLabel: 'More Evidence',
+    color: '#EF4444',
+    bgLight: '#FEE2E2',
+    bgDark: 'rgba(239,68,68,0.2)',
+  },
+};
+
+export const CHECKLIST_PHASES: { value: ChecklistPhase; label: string; shortLabel: string }[] = [
   { value: 'pre_work', label: 'Pre-Work & Safety', shortLabel: 'Pre-Work' },
   { value: 'work_execution', label: 'Work Execution', shortLabel: 'Execution' },
   { value: 'post_work', label: 'Post-Work & QA', shortLabel: 'Post-Work' },

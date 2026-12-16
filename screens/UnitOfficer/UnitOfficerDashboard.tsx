@@ -93,6 +93,7 @@ import { useUser } from 'context/UserContext';
 import { Id } from 'convex/_generated/dataModel';
 import { buildDuplicateGroupsFromIssues, getDuplicateFlagsByIssueId } from 'lib/duplicateDetection';
 import TrendAnalyserPanel from 'components/UnitOfficer/TrendAnalyserPanel';
+import UnitOfficerPlanningSummaryCard from 'components/UnitOfficer/UnitOfficerPlanningSummaryCard';
 import { RestrictedOfficerDashboard, OfficerApprovalLoading } from 'components/OfficerAccess/RestrictedOfficerDashboard';
 
 interface UnitOfficerDashboardProps {
@@ -2295,6 +2296,13 @@ export default function UnitOfficerDashboard() {
               loading={trendAnalytics === undefined}
               selectedRange={trendRange}
               onRangeChange={setTrendRange}
+            />
+
+            <UnitOfficerPlanningSummaryCard
+              userId={user?.id as Id<'users'>}
+              onOpenIssue={(targetIssueId) => {
+                navigation.navigate('IssueDetail', { issueId: targetIssueId });
+              }}
             />
 
             {/* Search */}

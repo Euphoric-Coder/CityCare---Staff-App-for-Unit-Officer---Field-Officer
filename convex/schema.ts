@@ -1262,6 +1262,7 @@ export default defineSchema({
       v.literal('escalation'),
       v.literal('classification'),
       v.literal('priority'),
+      v.literal('planning'),
       v.literal('other')
     ),
 
@@ -1372,4 +1373,146 @@ export default defineSchema({
     .index('by_issue', ['issueId'])
     .index('by_issue_cycle', ['issueId', 'workCycle'])
     .index('by_issue_cycle_status', ['issueId', 'workCycle', 'status']),
+
+  fieldOfficerWorkPlans: defineTable({
+    fieldOfficerId: v.id('fieldOfficers'),
+    fieldOfficerUserId: v.id('users'),
+    unitOfficerId: v.optional(v.id('unitOfficers')),
+    city: v.string(),
+    department: v.string(),
+    planningDate: v.string(), // Operational local date "YYYY-MM-DD"
+    timezone: v.string(),
+    timezoneOffsetMinutes: v.number(),
+    planningMode: v.union(
+      v.literal('balanced'),
+      v.literal('priority_first'),
+      v.literal('distance_efficient')
+    ),
+    planRevision: v.number(),
+    algorithmVersion: v.string(),
+    status: v.union(v.literal('active'), v.literal('superseded'), v.literal('archived')),
+    workdayCapacityMinutes: v.number(),
+    plannedBreakMinutes: v.number(),
+    originCoordinates: v.optional(
+      v.object({
+        latitude: v.number(),
+        longitude: v.number(),
+      })
+    ),
+    orderedTasks: v.array(
+      v.object({
+        issueId: v.id('issues'),
+        issueCode: v.string(),
+        workCycle: v.number(),
+        sequenceOrder: v.number(),
+        bucket: v.union(
+          v.literal('in_progress'),
+          v.literal('upcoming'),
+          v.literal('blocked'),
+          v.literal('completed_today'),
+          v.literal('deferred')
+        ),
+        priorityScore: v.number(),
+        urgencyTier: v.number(),
+        factorBreakdown: v.object({
+          slaUrgency: v.number(),
+          issueSeverity: v.number(),
+          geographicalProximity: v.number(),
+          existingPriority: v.number(),
+          reworkUrgency: v.number(),
+          issueAge: v.number(),
+        }),
+        recommendationReasons: v.array(v.string()),
+        estimatedInspectionMinutes: v.number(),
+        estimatedRepairMinutes: v.number(),
+        estimatedWorkMinutes: v.number(),
+        durationConfidence: v.union(
+          v.literal('historical'),
+          v.literal('template_adjusted'),
+          v.literal('category_default')
+        ),
+        durationBasisLabel: v.optional(v.string()),
+        legDistanceMeters: v.optional(v.number()),
+        legDistanceSource: v.optional(
+          v.union(v.literal('google_routes'), v.literal('straight_line'))
+        ),
+        legTravelMinutes: v.optional(v.number()),
+        estimatedArrivalAt: v.optional(v.number()),
+        atSlaRisk: v.boolean(),
+        exceedsCapacity: v.boolean(),
+        recommendedSequenceOrder: v.optional(v.number()),
+        manualSequenceLocked: v.optional(v.boolean()),
+        pinnedByOfficer: v.optional(v.boolean()),
+        deferredByOfficer: v.optional(v.boolean()),
+        deferReason: v.optional(v.string()),
+        manualEstimatedWorkMinutes: v.optional(v.number()),
+        completedFieldWorkAt: v.optional(v.number()),
+      })
+    ),
+    issueIds: v.array(v.id('issues')),
+    estimatedStraightLineDistanceMeters: v.number(),
+    estimatedRoadDistanceMeters: v.optional(v.number()),
+    estimatedTravelMinutes: v.number(),
+    travelEstimateSource: v.union(
+      v.literal('google_routes'),
+      v.literal('straight_line_approx')
+    ),
+    routePolyline: v.optional(v.string()),
+    routeEnrichedAt: v.optional(v.number()),
+    estimatedWorkMinutes: v.number(),
+    totalPlannedCount: v.number(),
+    completedTodayCount: v.number(),
+    deferredCount: v.number(),
+    blockedCount: v.number(),
+    slaRiskCount: v.number(),
+    capacityOverflowMinutes: v.number(),
+    manualAdjustments: v.optional(
+      v.array(
+        v.object({
+          adjustedByUserId: v.id('users'),
+          adjustedByRole: v.union(v.literal('field_officer'), v.literal('unit_officer')),
+          action: v.string(),
+          issueId: v.optional(v.id('issues')),
+          issueCode: v.optional(v.string()),
+          issueTitle: v.optional(v.string()),
+          previousPosition: v.optional(v.number()),
+          newPosition: v.optional(v.number()),
+          previousDurationMinutes: v.optional(v.number()),
+          newDurationMinutes: v.optional(v.number()),
+          officerName: v.optional(v.string()),
+          reason: v.optional(v.string()),
+          warningShown: v.optional(v.string()),
+          adjustedAt: v.number(),
+        })
+      )
+    ),
+    unitOfficerGuidance: v.optional(
+      v.array(
+        v.object({
+          guidanceId: v.string(),
+          unitOfficerUserId: v.id('users'),
+          unitOfficerName: v.string(),
+          issueId: v.optional(v.id('issues')),
+          suggestedAction: v.union(
+            v.literal('prioritize'),
+            v.literal('sequence_change'),
+            v.literal('instruction')
+          ),
+          message: v.string(),
+          acknowledgedAt: v.optional(v.number()),
+          createdAt: v.number(),
+        })
+      )
+    ),
+    needsRecalculation: v.optional(v.boolean()),
+    recalculationPrompt: v.optional(v.string()),
+    generatedAt: v.number(),
+    lastUpdatedAt: v.number(),
+    lastRecalculationReason: v.optional(v.string()),
+  })
+    .index('by_officer_date', ['fieldOfficerId', 'planningDate'])
+    .index('by_officer_status', ['fieldOfficerId', 'status'])
+    .index('by_city_date', ['city', 'planningDate'])
+    .index('by_unit_officer_date', ['unitOfficerId', 'planningDate'])
+    .index('by_planning_date', ['planningDate']),
 });

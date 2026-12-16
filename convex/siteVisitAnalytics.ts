@@ -1745,7 +1745,7 @@ function resolveUnitOfficerJurisdiction(unitOfficer: any, allCityOfficers: any[]
   });
 }
 
-async function resolveAuthenticatedCityAdmin(ctx: any, cityAdminUserId: Id<'users'>) {
+export async function resolveAuthenticatedCityAdmin(ctx: any, cityAdminUserId: Id<'users'>) {
   const identity = await ctx.auth?.getUserIdentity?.();
   if (identity && (!identity.subject || identity.subject !== String(cityAdminUserId))) {
     throw new ConvexError('Unauthorized: session identity mismatch.');
@@ -1767,7 +1767,7 @@ async function resolveAuthenticatedCityAdmin(ctx: any, cityAdminUserId: Id<'user
   return { user, profile, city: profile.city, state: profile.state };
 }
 
-async function resolveAuthenticatedSystemAdmin(ctx: any, adminUserId: Id<'users'>) {
+export async function resolveAuthenticatedSystemAdmin(ctx: any, adminUserId: Id<'users'>) {
   const identity = await ctx.auth?.getUserIdentity?.();
   if (identity && (!identity.subject || identity.subject !== String(adminUserId))) {
     throw new ConvexError('Unauthorized: session identity mismatch.');

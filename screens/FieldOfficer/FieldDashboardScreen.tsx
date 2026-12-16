@@ -12,6 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { FileText } from 'lucide-react-native';
 import FieldOfficerDashboard from 'screens/FieldOfficer/FieldOfficerDashboard';
+import SmartWorkPlannerCard from 'components/FieldOfficer/SmartWorkPlannerCard';
 import FieldIssueCard from 'components/FieldOfficer/FieldIssueCard';
 import SimpleFilterBar from 'components/FieldOfficer/SimpleFilterBar';
 import NotificationPanel from 'components/NotificationPanel';
@@ -209,6 +210,11 @@ export default function FieldDashboardScreen() {
           }
           stats={realStats}
           onNotificationPress={() => setShowNotifications(true)}
+        />
+
+        <SmartWorkPlannerCard
+          userId={user?.id}
+          onOpenPlanner={() => navigation.navigate('SmartWorkPlanner' as never)}
         />
 
         <SimpleFilterBar

@@ -31,6 +31,7 @@ import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import { User } from 'lib/auth';
 import { FieldOperationsAnalyticsSection } from 'components/UnitOfficer/FieldOperationsAnalyticsSection';
+import UnitOfficerPlanningSummaryCard from 'components/UnitOfficer/UnitOfficerPlanningSummaryCard';
 
 interface AnalyticsTabProps {
   ward?: string;
@@ -874,6 +875,8 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
                 )}
               </View>
             </View>
+
+            <UnitOfficerPlanningSummaryCard userId={user.id as Id<'users'>} />
 
             <FieldOperationsAnalyticsSection
               userId={user.id as Id<'users'>}

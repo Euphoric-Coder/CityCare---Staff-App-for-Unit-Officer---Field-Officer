@@ -52,6 +52,8 @@ import type * as unitOfficers from "../unitOfficers.js";
 import type * as users from "../users.js";
 import type * as workChecklistAi from "../workChecklistAi.js";
 import type * as workChecklists from "../workChecklists.js";
+import type * as workPlans from "../workPlans.js";
+import type * as workPlansActions from "../workPlansActions.js";
 
 import type {
   ApiFromModules,
@@ -104,6 +106,8 @@ declare const fullApi: ApiFromModules<{
   users: typeof users;
   workChecklistAi: typeof workChecklistAi;
   workChecklists: typeof workChecklists;
+  workPlans: typeof workPlans;
+  workPlansActions: typeof workPlansActions;
 }>;
 
 /**

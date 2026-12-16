@@ -12,6 +12,7 @@ import {
   markChecklistVerified,
   supersedeChecklistsForIssue,
 } from './workChecklists';
+import { flagOfficerWorkPlanNeedsReview } from './workPlans';
 
 export const getUnitOfficerByUserId = query({
   args: { userId: v.id('users') },
@@ -992,6 +993,25 @@ export const assignIssueToFieldOfficer = mutation({
       description: `Field Officer ${fieldOfficer.fullName} ${args.isReassign ? 'reassigned to' : 'assigned to'} issue ${issue.issueCode}.`,
     });
 
+    const isHighOrCritical =
+      String(issue.priority ?? '').toLowerCase() === 'critical' ||
+      String(issue.priority ?? '').toLowerCase() === 'high' ||
+      Boolean(issue.slaBreached);
+    await flagOfficerWorkPlanNeedsReview(ctx, {
+      fieldOfficerUserId: fieldOfficer.userId,
+      issueId: args.issueId,
+      reasonMessage: isHighOrCritical
+        ? 'New high-priority issue assigned. Review your updated work plan.'
+        : `New issue #${issue.issueCode} assigned. Review your updated work plan.`,
+    });
+    if (args.isReassign && issue.assignedFieldOfficer && issue.assignedFieldOfficer !== fieldOfficer.userId) {
+      await flagOfficerWorkPlanNeedsReview(ctx, {
+        fieldOfficerUserId: issue.assignedFieldOfficer,
+        issueId: args.issueId,
+        reasonMessage: `Issue #${issue.issueCode} reassigned. Review your updated work plan.`,
+      });
+    }
+
     return {
       success: true,
       assignedFieldOfficerUserId: fieldOfficer.userId,
@@ -1249,6 +1269,14 @@ export const requestRework = mutation({
       description: `Rework requested by Unit Officer for issue ${issue.issueCode}.`,
     });
 
+    if (issue.assignedFieldOfficer) {
+      await flagOfficerWorkPlanNeedsReview(ctx, {
+        fieldOfficerUserId: issue.assignedFieldOfficer,
+        issueId: args.issueId,
+        reasonMessage: `Rework requested on #${issue.issueCode}. Review your updated work plan.`,
+      });
+    }
+
     return { success: true };
   },
 });
@@ -1371,6 +1399,14 @@ export const extendSLADeadline = mutation({
       reason: args.reason,
       description: `SLA deadline extended for issue ${issue.issueCode}. Note: ${args.comment}`,
     });
+
+    if (issue.assignedFieldOfficer) {
+      await flagOfficerWorkPlanNeedsReview(ctx, {
+        fieldOfficerUserId: issue.assignedFieldOfficer,
+        issueId: args.issueId,
+        reasonMessage: `SLA deadline updated for #${issue.issueCode}. Review your updated work plan.`,
+      });
+    }
 
     return { success: true };
   },

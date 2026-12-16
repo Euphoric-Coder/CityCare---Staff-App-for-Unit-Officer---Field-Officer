@@ -30,6 +30,7 @@ import AnalyticsTab from 'screens/UnitOfficer/AnalyticsTab';
 import MessagesTab from 'components/OfficerMessaging/MessagesTab';
 import FieldDashboardScreen from 'screens/FieldOfficer/FieldDashboardScreen';
 import FieldIssueDetailScreen from 'screens/FieldOfficer/FieldIssueDetailScreen';
+import SmartWorkPlannerScreen from 'screens/FieldOfficer/SmartWorkPlannerScreen';
 import FieldProfileTab from 'screens/FieldOfficer/FieldProfileTab';
 import { getToken, getUserData, User, clearAuthData, saveUserData } from 'lib/auth';
 import './global.css';
@@ -58,6 +59,7 @@ type OfficerDashboardStackParamList = {
   PublicModeration: undefined;
   FieldDashboardHome: undefined;
   FieldIssueDetail: undefined;
+  SmartWorkPlanner: undefined;
   IssueDetail: { issueId: string };
 };
 
@@ -194,6 +196,7 @@ function FieldDashboardStack() {
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       <Stack.Screen name="FieldDashboardHome" component={FieldDashboardScreen} />
       <Stack.Screen name="FieldIssueDetail" component={FieldIssueDetailScreen} />
+      <Stack.Screen name="SmartWorkPlanner" component={SmartWorkPlannerScreen} />
     </Stack.Navigator>
   );
 }

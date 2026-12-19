@@ -58,6 +58,72 @@ const checklistItemSourceValidator = v.union(
   v.literal('rework')
 );
 
+const resourceTypeValidator = v.union(
+  v.literal('consumable_material'),
+  v.literal('reusable_equipment'),
+  v.literal('manpower'),
+  v.literal('vehicle')
+);
+
+const resourceCategoryValidator = v.union(
+  v.literal('electrical'),
+  v.literal('road_civil'),
+  v.literal('plumbing_water'),
+  v.literal('drainage_sewer'),
+  v.literal('sanitation_cleaning'),
+  v.literal('safety_gear'),
+  v.literal('heavy_machinery'),
+  v.literal('skilled_labour'),
+  v.literal('transport_vehicle'),
+  v.literal('other')
+);
+
+const resourceUnitValidator = v.union(
+  v.literal('pieces'),
+  v.literal('kilograms'),
+  v.literal('litres'),
+  v.literal('metres'),
+  v.literal('sets'),
+  v.literal('bags'),
+  v.literal('workers'),
+  v.literal('vehicles'),
+  v.literal('hours'),
+  v.literal('units')
+);
+
+const resourceConditionValidator = v.union(
+  v.literal('operational'),
+  v.literal('needs_maintenance'),
+  v.literal('damaged'),
+  v.literal('lost'),
+  v.literal('retired')
+);
+
+const resourceAvailabilityStatusValidator = v.union(
+  v.literal('available'),
+  v.literal('low_stock'),
+  v.literal('out_of_stock'),
+  v.literal('allocated'),
+  v.literal('maintenance'),
+  v.literal('unavailable'),
+  v.literal('archived')
+);
+
+const resourceRequestStatusValidator = v.union(
+  v.literal('draft'),
+  v.literal('pending_approval'),
+  v.literal('partially_approved'),
+  v.literal('approved'),
+  v.literal('rejected'),
+  v.literal('awaiting_availability'),
+  v.literal('partially_issued'),
+  v.literal('issued'),
+  v.literal('received'),
+  v.literal('in_use'),
+  v.literal('completed'),
+  v.literal('cancelled')
+);
+
 const checklistItemStatusValidator = v.union(
   v.literal('pending'),
   v.literal('completed'),
@@ -723,6 +789,16 @@ export default defineSchema({
       })
     ),
 
+    aiResourceSuggestions: v.optional(
+      v.object({
+        suggestions: v.array(v.any()),
+        model: v.optional(v.string()),
+        generatedAt: v.number(),
+        requestedBy: v.optional(v.id('users')),
+        fingerprint: v.optional(v.string()),
+      })
+    ),
+
     createdAt: v.number(),
   })
     .index('by_reporter', ['reportedBy'])
@@ -983,6 +1059,8 @@ export default defineSchema({
   notifications: defineTable({
     userId: v.string(),
     issueId: v.optional(v.id('issues')),
+    resourceRequestId: v.optional(v.id('resourceRequests')),
+    dedupeKey: v.optional(v.string()),
     title: v.optional(v.string()),
     message: v.string(),
     type: v.optional(v.string()),
@@ -990,7 +1068,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index('by_user', ['userId'])
-    .index('by_user_unread', ['userId', 'read']),
+    .index('by_user_unread', ['userId', 'read'])
+    .index('by_user_dedupe', ['userId', 'dedupeKey']),
 
   issueMessages: defineTable({
     issueId: v.id('issues'),
@@ -1263,6 +1342,7 @@ export default defineSchema({
       v.literal('classification'),
       v.literal('priority'),
       v.literal('planning'),
+      v.literal('resources'),
       v.literal('other')
     ),
 
@@ -1515,4 +1595,327 @@ export default defineSchema({
     .index('by_city_date', ['city', 'planningDate'])
     .index('by_unit_officer_date', ['unitOfficerId', 'planningDate'])
     .index('by_planning_date', ['planningDate']),
+
+  // V2.5: Municipal Resource, Inventory, Equipment, Vehicle & Manpower Management
+  resourceCatalogue: defineTable({
+    name: v.string(),
+    code: v.string(),
+    resourceCategory: resourceCategoryValidator,
+    resourceType: resourceTypeValidator,
+    unit: resourceUnitValidator,
+    description: v.optional(v.string()),
+    city: v.string(),
+    department: v.string(),
+    isReusableAsset: v.boolean(),
+    trackAssetIds: v.optional(v.boolean()),
+    minStockThreshold: v.number(),
+    isArchived: v.boolean(),
+    createdBy: v.optional(v.id('users')),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_city', ['city'])
+    .index('by_code', ['code'])
+    .index('by_city_type', ['city', 'resourceType'])
+    .index('by_city_category', ['city', 'resourceCategory'])
+    .index('by_city_department', ['city', 'department']),
+
+  resourceInventory: defineTable({
+    catalogueId: v.id('resourceCatalogue'),
+    resourceCode: v.string(),
+    resourceName: v.string(),
+    resourceType: resourceTypeValidator,
+    resourceCategory: resourceCategoryValidator,
+    unit: resourceUnitValidator,
+    description: v.optional(v.string()),
+    city: v.string(),
+    department: v.string(),
+    storageLocation: v.string(),
+    totalStock: v.number(),
+    availableQuantity: v.number(),
+    reservedQuantity: v.number(),
+    issuedQuantity: v.number(),
+    consumedQuantity: v.number(),
+    damagedQuantity: v.number(),
+    lostQuantity: v.optional(v.number()),
+    minStockThreshold: v.number(),
+    assetIdentifiers: v.optional(
+      v.array(
+        v.object({
+          assetId: v.string(),
+          label: v.optional(v.string()),
+          condition: resourceConditionValidator,
+          status: v.union(
+            v.literal('available'),
+            v.literal('reserved'),
+            v.literal('issued'),
+            v.literal('damaged'),
+            v.literal('lost'),
+            v.literal('maintenance'),
+            v.literal('retired')
+          ),
+          assignedToIssueId: v.optional(v.id('issues')),
+          assignedToOfficerId: v.optional(v.id('fieldOfficers')),
+        })
+      )
+    ),
+    operationalCondition: resourceConditionValidator,
+    availabilityStatus: resourceAvailabilityStatusValidator,
+    isArchived: v.boolean(),
+    lastUpdatedBy: v.optional(v.id('users')),
+    lastUpdatedAt: v.number(),
+    createdAt: v.number(),
+  })
+    .index('by_city', ['city'])
+    .index('by_catalogue', ['catalogueId'])
+    .index('by_city_type', ['city', 'resourceType'])
+    .index('by_city_status', ['city', 'availabilityStatus'])
+    .index('by_storage_location', ['storageLocation'])
+    .index('by_city_department', ['city', 'department']),
+
+  resourceRequests: defineTable({
+    requestCode: v.string(),
+    issueId: v.id('issues'),
+    issueCode: v.string(),
+    workCycle: v.number(),
+    city: v.string(),
+    department: v.string(),
+    fieldOfficerId: v.id('fieldOfficers'),
+    fieldOfficerUserId: v.id('users'),
+    unitOfficerId: v.optional(v.id('unitOfficers')),
+    unitOfficerUserId: v.optional(v.id('users')),
+    status: resourceRequestStatusValidator,
+    urgency: v.union(v.literal('normal'), v.literal('urgent')),
+    urgencyJustification: v.optional(v.string()),
+    justification: v.string(),
+    requiredByDate: v.optional(v.number()),
+    clarificationPrompt: v.optional(v.string()),
+    clarificationResponse: v.optional(v.string()),
+    collectionLocation: v.optional(v.string()),
+    approvalNotes: v.optional(v.string()),
+    rejectionReason: v.optional(v.string()),
+    cancellationReason: v.optional(v.string()),
+    issuedByUserId: v.optional(v.id('users')),
+    issuedAt: v.optional(v.number()),
+    acknowledgedByUserId: v.optional(v.id('users')),
+    acknowledgedAt: v.optional(v.number()),
+    hasShortageEscalation: v.optional(v.boolean()),
+    escalatedShortageId: v.optional(v.id('resourceShortageEscalations')),
+    items: v.array(
+      v.object({
+        itemId: v.string(),
+        catalogueId: v.optional(v.id('resourceCatalogue')),
+        inventoryId: v.optional(v.id('resourceInventory')),
+        isCustomRequest: v.boolean(),
+        customReviewStatus: v.optional(
+          v.union(v.literal('pending_review'), v.literal('linked'), v.literal('rejected'))
+        ),
+        resourceName: v.string(),
+        resourceCode: v.optional(v.string()),
+        resourceType: resourceTypeValidator,
+        resourceCategory: resourceCategoryValidator,
+        unit: resourceUnitValidator,
+        requestedQuantity: v.number(),
+        approvedQuantity: v.number(),
+        awaitingQuantity: v.number(),
+        reservedQuantity: v.number(),
+        issuedQuantity: v.number(),
+        receivedQuantity: v.number(),
+        consumedQuantity: v.number(),
+        unusedQuantity: v.number(),
+        damagedQuantity: v.number(),
+        returnedQuantity: v.number(),
+        pendingReturnQuantity: v.number(),
+        checklistItemId: v.optional(v.string()),
+        checklistItemTitle: v.optional(v.string()),
+        alternativeInventoryId: v.optional(v.id('resourceInventory')),
+        alternativeResourceName: v.optional(v.string()),
+        itemStatus: resourceRequestStatusValidator,
+        returnRequired: v.boolean(),
+        decisionReason: v.optional(v.string()),
+        discrepancyNotes: v.optional(v.string()),
+        equipmentConditionAfterUse: v.optional(resourceConditionValidator),
+        usageNotes: v.optional(v.string()),
+      })
+    ),
+    history: v.array(
+      v.object({
+        action: v.string(),
+        actorUserId: v.optional(v.id('users')),
+        actorName: v.string(),
+        actorRole: v.string(),
+        previousStatus: v.optional(v.string()),
+        newStatus: v.optional(v.string()),
+        note: v.optional(v.string()),
+        timestamp: v.number(),
+      })
+    ),
+    approvedAt: v.optional(v.number()),
+    fulfilledAt: v.optional(v.number()),
+    completedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_issue', ['issueId'])
+    .index('by_issue_cycle', ['issueId', 'workCycle'])
+    .index('by_field_officer', ['fieldOfficerId'])
+    .index('by_unit_officer', ['unitOfficerId'])
+    .index('by_city', ['city'])
+    .index('by_city_status', ['city', 'status'])
+    .index('by_status', ['status'])
+    .index('by_request_code', ['requestCode']),
+
+  resourceTransactions: defineTable({
+    idempotencyKey: v.optional(v.string()),
+    city: v.string(),
+    department: v.string(),
+    inventoryId: v.id('resourceInventory'),
+    catalogueId: v.optional(v.id('resourceCatalogue')),
+    requestId: v.optional(v.id('resourceRequests')),
+    allocationId: v.optional(v.id('resourceAllocations')),
+    issueId: v.optional(v.id('issues')),
+    issueCode: v.optional(v.string()),
+    workCycle: v.optional(v.number()),
+    resourceName: v.string(),
+    resourceCode: v.string(),
+    resourceType: resourceTypeValidator,
+    unit: resourceUnitValidator,
+    transactionType: v.union(
+      v.literal('stock_addition'),
+      v.literal('reservation'),
+      v.literal('reservation_release'),
+      v.literal('issuance'),
+      v.literal('acknowledgement'),
+      v.literal('consumption'),
+      v.literal('return_submission'),
+      v.literal('return_confirmation'),
+      v.literal('damage_loss'),
+      v.literal('adjustment'),
+      v.literal('transfer'),
+      v.literal('escalation_restock')
+    ),
+    quantityMoved: v.number(),
+    quantityDeltaAvailable: v.number(),
+    quantityDeltaReserved: v.number(),
+    quantityDeltaIssued: v.number(),
+    quantityDeltaConsumed: v.number(),
+    quantityDeltaDamaged: v.number(),
+    balanceAfterAvailable: v.number(),
+    balanceAfterReserved: v.number(),
+    balanceAfterIssued: v.number(),
+    assetIds: v.optional(v.array(v.string())),
+    reason: v.optional(v.string()),
+    performedByUserId: v.optional(v.id('users')),
+    performerRole: v.string(),
+    performerName: v.string(),
+    createdAt: v.number(),
+  })
+    .index('by_city_date', ['city', 'createdAt'])
+    .index('by_inventory', ['inventoryId'])
+    .index('by_request', ['requestId'])
+    .index('by_issue', ['issueId'])
+    .index('by_type_date', ['transactionType', 'createdAt'])
+    .index('by_idempotency', ['idempotencyKey']),
+
+  resourceAllocations: defineTable({
+    city: v.string(),
+    department: v.string(),
+    inventoryId: v.id('resourceInventory'),
+    catalogueId: v.id('resourceCatalogue'),
+    requestId: v.id('resourceRequests'),
+    requestItemId: v.string(),
+    issueId: v.id('issues'),
+    issueCode: v.string(),
+    workCycle: v.number(),
+    fieldOfficerId: v.id('fieldOfficers'),
+    fieldOfficerUserId: v.id('users'),
+    resourceName: v.string(),
+    resourceCode: v.string(),
+    resourceType: v.union(
+      v.literal('reusable_equipment'),
+      v.literal('vehicle'),
+      v.literal('manpower')
+    ),
+    allocatedQuantity: v.number(),
+    returnedQuantity: v.number(),
+    damagedQuantity: v.number(),
+    lostQuantity: v.number(),
+    assetIdentifiers: v.optional(v.array(v.string())),
+    allocationStatus: v.union(
+      v.literal('reserved'),
+      v.literal('issued'),
+      v.literal('in_use'),
+      v.literal('return_pending'),
+      v.literal('returned'),
+      v.literal('damaged'),
+      v.literal('lost'),
+      v.literal('released'),
+      v.literal('cancelled')
+    ),
+    conditionOnIssue: v.optional(resourceConditionValidator),
+    conditionOnReturn: v.optional(resourceConditionValidator),
+    returnDueAt: v.optional(v.number()),
+    issuedAt: v.optional(v.number()),
+    returnedAt: v.optional(v.number()),
+    reconciledBy: v.optional(v.id('users')),
+    notes: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_issue', ['issueId'])
+    .index('by_field_officer', ['fieldOfficerId'])
+    .index('by_officer_status', ['fieldOfficerId', 'allocationStatus'])
+    .index('by_inventory_status', ['inventoryId', 'allocationStatus'])
+    .index('by_city_status', ['city', 'allocationStatus'])
+    .index('by_request', ['requestId']),
+
+  resourceShortageEscalations: defineTable({
+    escalationCode: v.string(),
+    city: v.string(),
+    department: v.string(),
+    requestId: v.optional(v.id('resourceRequests')),
+    inventoryId: v.optional(v.id('resourceInventory')),
+    catalogueId: v.optional(v.id('resourceCatalogue')),
+    resourceName: v.string(),
+    resourceCode: v.optional(v.string()),
+    resourceType: resourceTypeValidator,
+    unit: resourceUnitValidator,
+    requiredQuantity: v.number(),
+    availableQuantity: v.number(),
+    shortfallQuantity: v.number(),
+    affectedIssueIds: v.array(v.id('issues')),
+    affectedIssueCodes: v.array(v.string()),
+    affectedFieldOfficerIds: v.array(v.id('fieldOfficers')),
+    priority: v.union(v.literal('medium'), v.literal('high'), v.literal('critical')),
+    slaImpactSummary: v.optional(v.string()),
+    estimatedDelayHours: v.optional(v.number()),
+    shortageExplanation: v.string(),
+    escalatedByUserId: v.id('users'),
+    escalatedByName: v.string(),
+    status: v.union(
+      v.literal('open'),
+      v.literal('in_review'),
+      v.literal('resolved'),
+      v.literal('dismissed')
+    ),
+    resolutionType: v.optional(
+      v.union(
+        v.literal('replenished'),
+        v.literal('stock_transfer'),
+        v.literal('alternative_approved'),
+        v.literal('external_intervention'),
+        v.literal('dismissed')
+      )
+    ),
+    resolutionNotes: v.optional(v.string()),
+    alternativeInventoryId: v.optional(v.id('resourceInventory')),
+    resolvedByUserId: v.optional(v.id('users')),
+    resolvedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_city_status', ['city', 'status'])
+    .index('by_request', ['requestId'])
+    .index('by_escalated_by', ['escalatedByUserId'])
+    .index('by_inventory', ['inventoryId']),
 });

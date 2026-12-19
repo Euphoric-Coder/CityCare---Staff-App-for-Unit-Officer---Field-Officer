@@ -904,6 +904,43 @@ export default function SmartWorkPlannerScreen() {
               ~{formatMinutesAsCompactDuration(task.estimatedWorkMinutes)} ({durationBreakdown})
             </Text>
           </View>
+
+          {task.resourceReadiness?.hasActiveRequests && (
+            <View
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4.5,
+                borderRadius: 9,
+                backgroundColor: task.resourceReadiness.isConfirmedBlocker
+                  ? isDark
+                    ? 'rgba(239,68,68,0.2)'
+                    : '#FEF2F2'
+                  : task.resourceReadiness.status === 'resources_ready'
+                    ? isDark
+                      ? 'rgba(16,185,129,0.18)'
+                      : '#ECFDF5'
+                    : isDark
+                      ? 'rgba(245,158,11,0.18)'
+                      : '#FEF3C7',
+              }}>
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: '800',
+                  color: task.resourceReadiness.isConfirmedBlocker
+                    ? '#DC2626'
+                    : task.resourceReadiness.status === 'resources_ready'
+                      ? isDark
+                        ? '#6EE7B7'
+                        : '#047857'
+                      : isDark
+                        ? '#FCD34D'
+                        : '#B45309',
+                }}>
+                {task.resourceReadiness.label}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Visual Checklist Progress Indicator */}

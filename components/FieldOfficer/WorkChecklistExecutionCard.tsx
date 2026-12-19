@@ -708,6 +708,21 @@ export default function WorkChecklistExecutionCard({
                   ? 'Draft awaiting Unit Officer approval'
                   : `${compliance?.mandatoryCompletedCount ?? 0} of ${compliance?.mandatoryCount ?? 0} mandatory complete`}
               </Text>
+              {data?.resourceReadiness?.hasActiveRequests && (
+                <Text
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: '800',
+                    marginTop: 2,
+                    color: data.resourceReadiness.isConfirmedBlocker
+                      ? '#DC2626'
+                      : data.resourceReadiness.status === 'resources_ready'
+                        ? '#10B981'
+                        : '#D97706',
+                  }}>
+                  {data.resourceReadiness.label}
+                </Text>
+              )}
             </View>
           </View>
           {expanded ? (

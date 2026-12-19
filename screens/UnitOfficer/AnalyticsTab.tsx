@@ -30,8 +30,10 @@ import { useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import { User } from 'lib/auth';
+import { useNavigation } from '@react-navigation/native';
 import { FieldOperationsAnalyticsSection } from 'components/UnitOfficer/FieldOperationsAnalyticsSection';
 import UnitOfficerPlanningSummaryCard from 'components/UnitOfficer/UnitOfficerPlanningSummaryCard';
+import UnitOfficerResourceSummaryCard from 'components/UnitOfficer/UnitOfficerResourceSummaryCard';
 
 interface AnalyticsTabProps {
   ward?: string;
@@ -187,6 +189,7 @@ function DonutRing({
 }
 
 export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: AnalyticsTabProps) {
+  const navigation = useNavigation<any>();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const [activeTab, setActiveTab] = useState<'overview' | 'officers'>('overview');
@@ -877,6 +880,13 @@ export default function AnalyticsTab({ ward = 'Varanasi Zone', user }: Analytics
             </View>
 
             <UnitOfficerPlanningSummaryCard userId={user.id as Id<'users'>} />
+
+            <UnitOfficerResourceSummaryCard
+              userId={user.id as Id<'users'>}
+              onOpenResourceConsole={() =>
+                navigation.navigate('Dashboard', { screen: 'UnitOfficerResourceCentre' })
+              }
+            />
 
             <FieldOperationsAnalyticsSection
               userId={user.id as Id<'users'>}

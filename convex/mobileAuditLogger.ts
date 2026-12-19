@@ -19,6 +19,7 @@ export interface CreateAuditLogParams {
     | "classification"
     | "priority"
     | "planning"
+    | "resources"
     | "other";
 
   affectedEntityType?: string;
@@ -122,6 +123,7 @@ export interface AuditIssueActionParams {
     | "classification"
     | "priority"
     | "planning"
+    | "resources"
     | "other";
 
   oldValue?: any;

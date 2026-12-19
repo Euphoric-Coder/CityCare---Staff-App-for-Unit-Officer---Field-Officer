@@ -22,6 +22,7 @@ import {
 } from '../lib/cityIssueAnalytics';
 import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
 import { supersedeChecklistsForIssue } from './workChecklists';
+import { handleIssueReassignmentResources } from './resources';
 
 const normalizeKey = (val) => (val || '').toLowerCase().trim();
 
@@ -1438,6 +1439,14 @@ export const assignOrReassignFieldOfficer = mutation({
         issue._id,
         'Field Officer reassigned by City Admin',
         resolveIssueWorkCycle(issue)
+      );
+      await handleIssueReassignmentResources(
+        ctx,
+        issue,
+        previousFieldOfficerUserId,
+        newOfficer.userId,
+        args.cityAdminUserId,
+        'city_admin'
       );
       await ctx.db.patch(issue._id, {
         activeChecklistId: undefined,

@@ -108,6 +108,7 @@ import { getDuplicateFlagsByIssueId } from 'lib/duplicateDetection';
 import DuplicateIssueCard from 'components/UnitOfficer/DuplicateIssueCard';
 import AIReviewCard from 'components/UnitOfficer/AIReviewCard';
 import WorkChecklistReviewCard from 'components/UnitOfficer/WorkChecklistReviewCard';
+import IssueResourceSummarySection from 'components/UnitOfficer/IssueResourceSummarySection';
 import CurrentIssueTrendCard from 'components/UnitOfficer/CurrentIssueTrendCard';
 import { normalizeIssueForDuplicateDetection } from 'lib/trendAnalyzer';
 import { buildUnitOfficerNavigationItems } from 'lib/sectionNavigation';
@@ -574,6 +575,10 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
   const assignIssueToFieldOfficer = useMutation(api.unitOfficers.assignIssueToFieldOfficer);
   const issueChecklistData = useQuery(
     api.workChecklists.getIssueChecklist,
+    user?.id && issue?._id ? { userId: user.id as Id<'users'>, issueId: issue._id } : 'skip'
+  );
+  const issueResourceData = useQuery(
+    api.resources.getIssueResourceRequests,
     user?.id && issue?._id ? { userId: user.id as Id<'users'>, issueId: issue._id } : 'skip'
   );
 
@@ -1367,6 +1372,11 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
     const uoBeforeCount = mappedIssue?.beforePhotos?.length ?? 0;
     const uoAfterCount = mappedIssue?.afterPhotos?.length ?? 0;
     const citizenPhotoCount = mappedIssue?.images?.length ?? 0;
+    const resList = issueResourceData?.requests ?? [];
+    const hasPendingRes = resList.some((r: any) =>
+      ['pending_approval', 'partially_approved', 'awaiting_availability'].includes(r.status)
+    );
+    const hasResAlloc = resList.some((r: any) => r.status !== 'cancelled' && r.status !== 'rejected');
     const hasOpsTabs =
       statusLower === 'pending' ||
       statusLower === 'reopened' ||
@@ -1402,12 +1412,16 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
       galleryPhotoCount: photoGallerySummary?.totalUniqueCount ?? 0,
       checklistEvidenceItemsCount: Object.keys(issueChecklistData?.itemEvidence ?? {}).length,
       checklistAttentionCount: photoGallerySummary?.attentionCount ?? 0,
+      hasResourceSection: Boolean(mappedIssue && user?.id),
+      hasPendingResourceApprovals: hasPendingRes,
+      hasResourceAllocations: hasResAlloc,
     });
   }, [
     currentIssueTrend,
     duplicateFlags?.groups?.length,
     hasValidSla,
     issueChecklistData?.itemEvidence,
+    issueResourceData?.requests,
     mappedIssue,
     photoGallerySummary?.attentionCount,
     photoGallerySummary?.totalUniqueCount,
@@ -2070,6 +2084,18 @@ export default function IssueDetailScreen({ route }: IssueDetailScreenProps) {
                 checklistControlsRef.current = ctrl;
               }}
             />
+            </HighlightedSection>
+          )}
+
+          {mappedIssue && user?.id && (
+            <HighlightedSection sectionId="uo_resource_requirements" controller={sectionNav} borderRadius={22}>
+              <IssueResourceSummarySection
+                issueId={mappedIssue.id as Id<'issues'>}
+                userId={user.id as Id<'users'>}
+                onOpenResourceConsole={() =>
+                  navigation.navigate('UnitOfficerResourceCentre' as never)
+                }
+              />
             </HighlightedSection>
           )}
 

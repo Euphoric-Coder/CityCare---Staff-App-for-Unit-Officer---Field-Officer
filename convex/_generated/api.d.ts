@@ -45,6 +45,8 @@ import type * as passwordResetInternal from "../passwordResetInternal.js";
 import type * as passwordResetNode from "../passwordResetNode.js";
 import type * as passwordResetPublic from "../passwordResetPublic.js";
 import type * as publicIssues from "../publicIssues.js";
+import type * as resourceRecommendationsAi from "../resourceRecommendationsAi.js";
+import type * as resources from "../resources.js";
 import type * as signUp from "../signUp.js";
 import type * as siteVisitAnalytics from "../siteVisitAnalytics.js";
 import type * as slaMonitoring from "../slaMonitoring.js";
@@ -99,6 +101,8 @@ declare const fullApi: ApiFromModules<{
   passwordResetNode: typeof passwordResetNode;
   passwordResetPublic: typeof passwordResetPublic;
   publicIssues: typeof publicIssues;
+  resourceRecommendationsAi: typeof resourceRecommendationsAi;
+  resources: typeof resources;
   signUp: typeof signUp;
   siteVisitAnalytics: typeof siteVisitAnalytics;
   slaMonitoring: typeof slaMonitoring;

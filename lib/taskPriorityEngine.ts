@@ -58,6 +58,10 @@ export interface PlanningCandidateInput {
   lastReworkRequestedAt?: number | null;
   submittedTodayAt?: number | null;
   resolvedAt?: number | null;
+  resourceReadinessStatus?: string | null;
+  resourceReadinessLabel?: string | null;
+  isConfirmedResourceBlocker?: boolean;
+  resourceBlockerReason?: string | null;
 }
 
 export interface ScoreFactorBreakdown {
@@ -312,6 +316,20 @@ export function detectBlockedCandidate(candidate: PlanningCandidateInput): {
     };
   }
 
+  // Confirmed essential resource shortage blocks non-critical issues from top dispatch,
+  // while NEVER silently hiding critical / emergency SLA-breached issues.
+  if (candidate.isConfirmedResourceBlocker) {
+    const prio = normalizeIssuePriorityKey(candidate.priority);
+    const isUrgentEmergency = prio === 'critical' || Boolean(candidate.slaBreached);
+    if (!isUrgentEmergency) {
+      return {
+        isBlocked: true,
+        blockedReason:
+          candidate.resourceBlockerReason || 'Essential material or equipment shortage confirmed.',
+      };
+    }
+  }
+
   return { isBlocked: false, blockedReason: null };
 }
 
@@ -332,6 +350,10 @@ function buildRecommendationReasons(params: {
   if (params.isBlocked && params.blockedReason) {
     reasons.push(params.blockedReason);
     return reasons;
+  }
+
+  if (params.candidate.isConfirmedResourceBlocker && params.candidate.resourceBlockerReason) {
+    reasons.push(`Resource alert (escalated): ${params.candidate.resourceBlockerReason}`);
   }
 
   if (params.candidate.hasActiveVisit) {

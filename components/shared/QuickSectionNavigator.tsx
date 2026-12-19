@@ -37,6 +37,7 @@ import {
   Info,
   Layers,
   MapPin,
+  Package,
   RotateCcw,
   Search,
   Send,
@@ -121,6 +122,8 @@ function renderSectionIcon(
       return <CheckCircle2 size={size} color={color} strokeWidth={2.1} />;
     case 'rotate_ccw':
       return <RotateCcw size={size} color={color} strokeWidth={2.1} />;
+    case 'package':
+      return <Package size={size} color={color} strokeWidth={2.1} />;
     case 'info':
     default:
       return <Info size={size} color={color} strokeWidth={2.1} />;

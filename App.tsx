@@ -30,7 +30,9 @@ import AnalyticsTab from 'screens/UnitOfficer/AnalyticsTab';
 import MessagesTab from 'components/OfficerMessaging/MessagesTab';
 import FieldDashboardScreen from 'screens/FieldOfficer/FieldDashboardScreen';
 import FieldIssueDetailScreen from 'screens/FieldOfficer/FieldIssueDetailScreen';
+import FieldResourceCentreScreen from 'screens/FieldOfficer/FieldResourceCentreScreen';
 import SmartWorkPlannerScreen from 'screens/FieldOfficer/SmartWorkPlannerScreen';
+import UnitOfficerResourceCentreScreen from 'screens/UnitOfficer/UnitOfficerResourceCentreScreen';
 import FieldProfileTab from 'screens/FieldOfficer/FieldProfileTab';
 import { getToken, getUserData, User, clearAuthData, saveUserData } from 'lib/auth';
 import './global.css';
@@ -59,7 +61,9 @@ type OfficerDashboardStackParamList = {
   PublicModeration: undefined;
   FieldDashboardHome: undefined;
   FieldIssueDetail: undefined;
+  FieldResourceCentre: undefined;
   SmartWorkPlanner: undefined;
+  UnitOfficerResourceCentre: undefined;
   IssueDetail: { issueId: string };
 };
 
@@ -177,6 +181,7 @@ function DashboardStack() {
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       <Stack.Screen name="DashboardHome" component={UnitOfficerDashboard} />
       <Stack.Screen name="IssueDetail" component={IssueDetailScreen} />
+      <Stack.Screen name="UnitOfficerResourceCentre" component={UnitOfficerResourceCentreScreen} />
     </Stack.Navigator>
   );
 }
@@ -196,6 +201,7 @@ function FieldDashboardStack() {
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       <Stack.Screen name="FieldDashboardHome" component={FieldDashboardScreen} />
       <Stack.Screen name="FieldIssueDetail" component={FieldIssueDetailScreen} />
+      <Stack.Screen name="FieldResourceCentre" component={FieldResourceCentreScreen} />
       <Stack.Screen name="SmartWorkPlanner" component={SmartWorkPlannerScreen} />
     </Stack.Navigator>
   );

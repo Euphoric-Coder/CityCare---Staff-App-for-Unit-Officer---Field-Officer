@@ -4,6 +4,7 @@ import { auditIssueActionMobile } from './mobileAuditLogger';
 import { Id } from './_generated/dataModel';
 import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
 import { supersedeChecklistsForIssue } from './workChecklists';
+import { handleIssueReassignmentResources } from './resources';
 
 // Helper function to resolve the admin's database user ID
 async function resolveAdminUserId(ctx: any, adminUserIdStr: any) {
@@ -699,6 +700,14 @@ export const reassignIssueOfficer = mutation({
           args.issueId,
           'Field Officer reassigned during escalation handling',
           resolveIssueWorkCycle(issue)
+        );
+        await handleIssueReassignmentResources(
+          ctx,
+          issue,
+          oldFo,
+          (profile as any).userId,
+          adminDbId,
+          'admin'
         );
         await ctx.db.patch(args.issueId, {
           activeChecklistId: undefined,

@@ -32,7 +32,8 @@ export type SectionNavigationIconKey =
   | 'sliders'
   | 'alert_triangle'
   | 'check_circle'
-  | 'rotate_ccw';
+  | 'rotate_ccw'
+  | 'package';
 
 export interface SectionNavigationItem {
   id: string;
@@ -140,6 +141,9 @@ export interface UnitOfficerNavContext {
   galleryPhotoCount: number;
   checklistEvidenceItemsCount: number;
   checklistAttentionCount: number;
+  hasResourceSection?: boolean;
+  hasPendingResourceApprovals?: boolean;
+  hasResourceAllocations?: boolean;
 }
 
 export function buildUnitOfficerNavigationItems(
@@ -245,6 +249,43 @@ export function buildUnitOfficerNavigationItems(
       iconKey: 'clipboard_check',
       visible: ctx.hasChecklistCard,
       order: 21,
+      actionType: 'scroll',
+    },
+    {
+      id: 'uo_resource_requirements',
+      label: 'Resource Requirements',
+      subtitle: 'Requests, approvals & utilization',
+      group: 'ai_work',
+      groupLabel: SECTION_GROUP_LABELS.ai_work,
+      iconKey: 'package',
+      visible: Boolean(ctx.hasResourceSection),
+      order: 24,
+      actionType: 'scroll',
+    },
+    {
+      id: 'uo_resource_approval',
+      label: 'Resource Approval Queue',
+      group: 'ai_work',
+      groupLabel: SECTION_GROUP_LABELS.ai_work,
+      iconKey: 'package',
+      visible: Boolean(ctx.hasResourceSection && ctx.hasPendingResourceApprovals),
+      order: 25,
+      parentId: 'uo_resource_requirements',
+      indented: true,
+      badgeText: 'Pending',
+      badgeTone: 'amber',
+      actionType: 'scroll',
+    },
+    {
+      id: 'uo_allocation_history',
+      label: 'Allocation History & Utilization',
+      group: 'ai_work',
+      groupLabel: SECTION_GROUP_LABELS.ai_work,
+      iconKey: 'package',
+      visible: Boolean(ctx.hasResourceSection && ctx.hasResourceAllocations),
+      order: 26,
+      parentId: 'uo_resource_requirements',
+      indented: true,
       actionType: 'scroll',
     },
     {
@@ -480,6 +521,10 @@ export interface FieldOfficerNavContext {
   hasVideo: boolean;
   galleryPhotoCount: number;
   unreadEvidenceCommentsCount: number;
+  hasResourceSection?: boolean;
+  hasResourceRequests?: boolean;
+  hasReceivedResources?: boolean;
+  hasConsumedResources?: boolean;
 }
 
 export function buildFieldOfficerNavigationItems(
@@ -608,6 +653,53 @@ export function buildFieldOfficerNavigationItems(
       visible: ctx.isAssignedToCurrentOfficer && ctx.hasChecklistCard && ctx.hasPostWorkChecklist,
       order: 33,
       parentId: 'work_checklist',
+      indented: true,
+      actionType: 'scroll',
+    },
+    {
+      id: 'resource_requirements',
+      label: 'Resource Requirements',
+      subtitle: 'Materials, tools, vehicles & manpower',
+      group: 'ai_work',
+      groupLabel: SECTION_GROUP_LABELS.ai_work,
+      iconKey: 'package',
+      visible: Boolean(ctx.isAssignedToCurrentOfficer && ctx.hasResourceSection),
+      order: 35,
+      actionType: 'scroll',
+    },
+    {
+      id: 'resource_requests',
+      label: 'Resource Requests',
+      group: 'ai_work',
+      groupLabel: SECTION_GROUP_LABELS.ai_work,
+      iconKey: 'package',
+      visible: Boolean(ctx.isAssignedToCurrentOfficer && ctx.hasResourceRequests),
+      order: 36,
+      parentId: 'resource_requirements',
+      indented: true,
+      actionType: 'scroll',
+    },
+    {
+      id: 'resource_received',
+      label: 'Received Materials & Tools',
+      group: 'ai_work',
+      groupLabel: SECTION_GROUP_LABELS.ai_work,
+      iconKey: 'package',
+      visible: Boolean(ctx.isAssignedToCurrentOfficer && ctx.hasReceivedResources),
+      order: 37,
+      parentId: 'resource_requirements',
+      indented: true,
+      actionType: 'scroll',
+    },
+    {
+      id: 'resource_consumption',
+      label: 'Resource Consumption & Returns',
+      group: 'ai_work',
+      groupLabel: SECTION_GROUP_LABELS.ai_work,
+      iconKey: 'package',
+      visible: Boolean(ctx.isAssignedToCurrentOfficer && ctx.hasConsumedResources),
+      order: 38,
+      parentId: 'resource_requirements',
       indented: true,
       actionType: 'scroll',
     },

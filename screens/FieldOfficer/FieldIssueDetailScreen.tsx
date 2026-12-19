@@ -82,6 +82,7 @@ import SiteVisitEnforcementModal, {
 } from 'components/FieldOfficer/SiteVisitEnforcementModal';
 import SiteVisitHistorySection from 'components/SiteVisitHistorySection';
 import WorkChecklistExecutionCard from 'components/FieldOfficer/WorkChecklistExecutionCard';
+import IssueResourcesSection from 'components/FieldOfficer/IssueResourcesSection';
 import CitizenMessagingInterface from 'components/CitizenMessagingInterface';
 import { getVisitPurposeLabel } from 'lib/siteVisitConfig';
 import { useMutation, useQuery } from 'convex/react';
@@ -439,6 +440,13 @@ export default function FieldIssueDetailScreen() {
 
   const issueChecklistData = useQuery(
     api.workChecklists.getIssueChecklist,
+    user?.id && rawIssue?._id && isAssignedToCurrentOfficer
+      ? { userId: user.id as Id<'users'>, issueId: rawIssue._id }
+      : 'skip'
+  );
+
+  const issueResourceData = useQuery(
+    api.resources.getIssueResourceRequests,
     user?.id && rawIssue?._id && isAssignedToCurrentOfficer
       ? { userId: user.id as Id<'users'>, issueId: rawIssue._id }
       : 'skip'
@@ -901,6 +909,7 @@ export default function FieldIssueDetailScreen() {
   const hasReportedPhotos = Boolean(issue?.images && issue.images.length > 0);
   const hasIssueVideo = Boolean(issue?.videoEvidence && issue.videoEvidence.length > 0);
   const clItems = issueChecklistData?.checklist?.items;
+  const resList = issueResourceData?.requests;
   const hasChecklistObj = Boolean(issueChecklistData?.checklist);
   const rawIssueId = rawIssue?._id;
   const unreadChecklistComments =
@@ -911,6 +920,19 @@ export default function FieldIssueDetailScreen() {
 
   const navItems = useMemo(() => {
     const list = clItems ?? [];
+    const reqs = resList ?? [];
+    const hasReceived = reqs.some((r: any) =>
+      (r.items ?? []).some((i: any) => (i.receivedQuantity ?? 0) > 0)
+    );
+    const hasConsumedOrRet = reqs.some((r: any) =>
+      (r.items ?? []).some(
+        (i: any) =>
+          (i.consumedQuantity ?? 0) > 0 ||
+          (i.returnedQuantity ?? 0) > 0 ||
+          (i.pendingReturnQuantity ?? 0) > 0
+      )
+    );
+
     return buildFieldOfficerNavigationItems({
       status: issueStatusStr,
       hasSla: hasIssueSla,
@@ -925,9 +947,14 @@ export default function FieldIssueDetailScreen() {
       hasVideo: hasIssueVideo,
       galleryPhotoCount: galleryUniqueCount,
       unreadEvidenceCommentsCount: unreadChecklistComments,
+      hasResourceSection: Boolean(isAssignedToCurrentOfficer && rawIssueId),
+      hasResourceRequests: reqs.length > 0,
+      hasReceivedResources: hasReceived,
+      hasConsumedResources: hasConsumedOrRet,
     });
   }, [
     clItems,
+    resList,
     galleryUniqueCount,
     hasChecklistObj,
     hasIssueSla,
@@ -1481,6 +1508,38 @@ export default function FieldIssueDetailScreen() {
               });
             }}
           />
+          </HighlightedSection>
+        )}
+
+        {isAssignedToCurrentOfficer && rawIssue?._id && (
+          <HighlightedSection sectionId="resource_requirements" controller={sectionNav} borderRadius={22}>
+            <IssueResourcesSection
+              issueId={rawIssue._id}
+              userId={user?.id as Id<'users'> | undefined}
+              issueStatus={issue.status}
+              checklistItems={(clItems ?? []).map((i: any) => ({
+                itemId: i.itemId,
+                title: i.title,
+              }))}
+              hasEligibleActiveVisit={
+                Boolean(issueVisitCompliance?.summary?.hasActiveVisit) &&
+                !issueVisitCompliance?.summary?.hasPendingExceptionReview &&
+                !issueVisitCompliance?.summary?.hasRejectedExceptionReview &&
+                !issueVisitCompliance?.hasConflictingActiveVisit
+              }
+              onRequireSiteVisit={(reasonMessage) => {
+                const recPurpose =
+                  issue.status === 'rework_required'
+                    ? 'rework'
+                    : issue.status === 'in_progress'
+                      ? 'continue_work'
+                      : 'start_work';
+                siteVisitRef.current?.openCheckInModal({
+                  recommendedPurpose: recPurpose,
+                  contextMessage: reasonMessage,
+                });
+              }}
+            />
           </HighlightedSection>
         )}
 

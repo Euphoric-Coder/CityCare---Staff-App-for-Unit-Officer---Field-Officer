@@ -6,6 +6,7 @@ import {
   resolveApprovedUnitOfficer,
   resolveIssueWorkCycle,
 } from './fieldVisits';
+import { computeIssueResourceReadinessSummary } from './resources';
 import { createAuditLog } from './mobileAuditLogger';
 import {
   resolveAnalyticsDateWindow,
@@ -229,6 +230,7 @@ async function collectFieldOfficerPlanningContext(
   const completedTodayCandidates: PlanningCandidateInput[] = [];
   const liveIssueMap = new Map<string, any>();
   const checklistSummaryByIssueId = new Map<string, any>();
+  const resourceReadinessByIssueId = new Map<string, any>();
 
   for (const issue of assignedIssues) {
     if (!issue) continue;
@@ -312,6 +314,9 @@ async function collectFieldOfficerPlanningContext(
       hasBlockedItem: hasBlockedChecklistItem,
     });
 
+    const resReadiness = await computeIssueResourceReadinessSummary(ctx, issue._id, workCycle);
+    resourceReadinessByIssueId.set(String(issue._id), resReadiness);
+
     const catKey = normalizeCategoryBaselineKey(issue.category);
     const candidateInput: PlanningCandidateInput = {
       issueId: String(issue._id),
@@ -362,6 +367,10 @@ async function collectFieldOfficerPlanningContext(
       lastReworkRequestedAt: issue.lastReworkRequestedAt ?? null,
       submittedTodayAt: completedWorkVisitToday?.checkOutTime ?? null,
       resolvedAt: issue.resolvedAt ?? null,
+      resourceReadinessStatus: resReadiness.status,
+      resourceReadinessLabel: resReadiness.label,
+      isConfirmedResourceBlocker: resReadiness.isConfirmedBlocker,
+      resourceBlockerReason: resReadiness.blockerReason,
     };
 
     if (isPendingVerification || isResolvedToday) {
@@ -379,6 +388,7 @@ async function collectFieldOfficerPlanningContext(
     completedTodayCandidates,
     liveIssueMap,
     checklistSummaryByIssueId,
+    resourceReadinessByIssueId,
   };
 }
 
@@ -753,7 +763,8 @@ function hydratePlanTasksWithLiveIssues(
   liveIssueMap: Map<string, any>,
   checklistSummaryByIssueId: Map<string, any>,
   activeVisit: any,
-  startOfDayMs: number
+  startOfDayMs: number,
+  resourceReadinessByIssueId?: Map<string, any>
 ) {
   const driftReasons: string[] = [];
   const taskIssueIds = new Set(orderedTasks.map((t) => String(t.issueId)));
@@ -834,6 +845,7 @@ function hydratePlanTasksWithLiveIssues(
         activeVisitId: isActiveVisitIssue ? activeVisit._id : null,
         activeVisitPurpose: isActiveVisitIssue ? (activeVisit.visitPurpose ?? null) : null,
         checklistSummary: checklist,
+        resourceReadiness: resourceReadinessByIssueId?.get(String(task.issueId)) ?? null,
         completionKind,
         isResolvedToday:
           (stKey === 'resolved' || stKey === 'closed') &&
@@ -969,7 +981,8 @@ export const getFieldOfficerDailyPlan = query({
         context.liveIssueMap,
         context.checklistSummaryByIssueId,
         context.activeVisit,
-        context.dateInfo.startOfDayMs
+        context.dateInfo.startOfDayMs,
+        context.resourceReadinessByIssueId
       );
 
       const previewRemaining = hydratedTasks.filter(
@@ -1027,7 +1040,8 @@ export const getFieldOfficerDailyPlan = query({
       context.liveIssueMap,
       context.checklistSummaryByIssueId,
       context.activeVisit,
-      context.dateInfo.startOfDayMs
+      context.dateInfo.startOfDayMs,
+      context.resourceReadinessByIssueId
     );
 
     const remainingTasks = hydratedTasks.filter(

@@ -13,6 +13,10 @@ import {
   supersedeChecklistsForIssue,
 } from './workChecklists';
 import { flagOfficerWorkPlanNeedsReview } from './workPlans';
+import {
+  handleIssueCancelledResourceRelease,
+  handleIssueReassignmentResources,
+} from './resources';
 
 export const getUnitOfficerByUserId = query({
   args: { userId: v.id('users') },
@@ -490,6 +494,14 @@ export const rejectIssue = mutation({
 
     await supersedeChecklistsForIssue(ctx, args.issueId, 'Issue rejected by Unit Officer');
 
+    await handleIssueCancelledResourceRelease(
+      ctx,
+      issue,
+      args.rejectedBy,
+      'unit_officer',
+      args.reason || 'Issue rejected by Unit Officer'
+    );
+
     if (args.status === 'reopened') {
       // Add the Issue Timeline Update for reopened issue
       await ctx.db.insert('issueUpdates', {
@@ -826,6 +838,15 @@ export const assignIssueToFieldOfficer = mutation({
         performedByUserId: args.assignedBy,
         performerRole: 'unit_officer',
       });
+
+      await handleIssueReassignmentResources(
+        ctx,
+        issue,
+        previousFOId || issue.assignedFieldOfficer,
+        fieldOfficer.userId,
+        args.assignedBy,
+        'unit_officer'
+      );
 
       if (checklistGate.checklist && checklistGate.compliance.approved) {
         const clonedItems = (checklistGate.checklist.items ?? []).map((item: any, idx: number) => ({
@@ -1495,6 +1516,14 @@ export const rejectDuplicateIssues = mutation({
         performerRole: 'unit_officer',
       });
 
+      await handleIssueCancelledResourceRelease(
+        ctx,
+        issue,
+        args.rejectedBy,
+        'unit_officer',
+        rejectionReason
+      );
+
       await ctx.db.insert('issueUpdates', {
         issueId,
         status: 'rejected',
@@ -1727,6 +1756,14 @@ export const closeIssue = mutation({
       performedByUserId: args.userId,
       performerRole: 'unit_officer',
     });
+
+    await handleIssueCancelledResourceRelease(
+      ctx,
+      issue,
+      args.userId,
+      'unit_officer',
+      args.closeReason || 'Issue closed by Unit Officer'
+    );
 
     // Add Issue Timeline Update
     await ctx.db.insert('issueUpdates', {

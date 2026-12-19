@@ -9,6 +9,7 @@ import { Ratelimit } from '@upstash/ratelimit';
 import { auditIssueAction } from 'lib/auditLogger';
 import { autoCloseActiveVisitForIssue, resolveIssueWorkCycle } from './fieldVisits';
 import { supersedeChecklistsForIssue } from './workChecklists';
+import { handleIssueCancelledResourceRelease } from './resources';
 
 const CATEGORY_PREFIX = {
   road: 'RD',
@@ -416,6 +417,14 @@ export const withdrawIssue = mutation({
     });
 
     await supersedeChecklistsForIssue(ctx, args.issueId, 'Issue withdrawn by citizen');
+
+    await handleIssueCancelledResourceRelease(
+      ctx,
+      issue,
+      args.userId,
+      'citizen',
+      'Issue withdrawn by citizen'
+    );
 
     // Add timeline entry
     await ctx.db.insert('issueUpdates', {

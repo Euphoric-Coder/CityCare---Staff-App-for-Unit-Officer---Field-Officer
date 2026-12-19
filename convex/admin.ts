@@ -7,6 +7,7 @@ import {
   handleIssueReworkChecklistTransition,
   supersedeChecklistsForIssue,
 } from './workChecklists';
+import { handleIssueReassignmentResources } from './resources';
 
 // Helper function to resolve the admin's database user ID (v.id("users"))
 async function resolveAdminUserId(ctx, adminUserIdStr) {
@@ -1629,6 +1630,14 @@ export const adminReassignIssue = mutation({
           args.issueId,
           'Field Officer reassigned by System Admin',
           resolveIssueWorkCycle(issue)
+        );
+        await handleIssueReassignmentResources(
+          ctx,
+          issue,
+          oldOfficerUserId,
+          args.newOfficerUserId,
+          adminDbId,
+          'admin'
         );
         await ctx.db.patch(args.issueId, {
           activeChecklistId: undefined,

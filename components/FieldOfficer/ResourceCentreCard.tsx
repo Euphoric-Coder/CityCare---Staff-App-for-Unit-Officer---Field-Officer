@@ -1,7 +1,15 @@
 import React from 'react';
 import { ActivityIndicator, Text, TouchableOpacity, View, useColorScheme } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { ArrowRight, Box, PackageCheck, RotateCcw } from 'lucide-react-native';
+import * as Haptics from 'expo-haptics';
+import {
+  ArrowRight,
+  Box,
+  CheckCircle2,
+  Clock,
+  PackageCheck,
+  RotateCcw,
+} from 'lucide-react-native';
 import { useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
@@ -23,7 +31,7 @@ export default function ResourceCentreCard({
   );
 
   const cardBg = isDark ? '#0F172A' : '#FFFFFF';
-  const cardBorder = isDark ? 'rgba(56, 189, 248, 0.24)' : '#E0F2FE';
+  const cardBorder = isDark ? 'rgba(56, 189, 248, 0.28)' : '#BAE6FD';
   const subSurface = isDark ? '#1E293B' : '#F8FAFC';
   const subBorder = isDark ? '#334155' : '#E2E8F0';
   const textPrimary = isDark ? '#F8FAFC' : '#0F172A';
@@ -35,8 +43,8 @@ export default function ResourceCentreCard({
         style={{
           marginHorizontal: 16,
           marginTop: 12,
-          padding: 15,
-          borderRadius: 22,
+          padding: 16,
+          borderRadius: 24,
           backgroundColor: cardBg,
           borderWidth: 1,
           borderColor: cardBorder,
@@ -54,6 +62,11 @@ export default function ResourceCentreCard({
 
   const summary = reqData.summary;
 
+  const openCentre = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    onOpenResourceCentre();
+  };
+
   return (
     <View
       style={{
@@ -65,35 +78,36 @@ export default function ResourceCentreCard({
         borderColor: cardBorder,
         overflow: 'hidden',
         shadowColor: isDark ? '#000' : '#0284C7',
-        shadowOffset: { width: 0, height: 5 },
-        shadowOpacity: isDark ? 0.3 : 0.08,
-        shadowRadius: 12,
-        elevation: 4,
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: isDark ? 0.34 : 0.1,
+        shadowRadius: 14,
+        elevation: 5,
       }}>
       <LinearGradient
         colors={
           isDark
-            ? ['rgba(2, 132, 199, 0.2)', 'rgba(13, 148, 136, 0.05)', 'rgba(15, 23, 42, 0)']
-            : ['rgba(14, 165, 233, 0.1)', 'rgba(20, 184, 166, 0.03)', 'rgba(255, 255, 255, 0)']
+            ? ['rgba(2, 132, 199, 0.24)', 'rgba(13, 148, 136, 0.08)', 'rgba(15, 23, 42, 0)']
+            : ['rgba(14, 165, 233, 0.12)', 'rgba(20, 184, 166, 0.05)', 'rgba(255, 255, 255, 0)']
         }
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={{ padding: 15 }}>
+        style={{ padding: 16 }}>
+        {/* Header Row */}
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 }}>
             <LinearGradient
               colors={['#0284C7', '#0D9488']}
               style={{
-                width: 36,
-                height: 36,
-                borderRadius: 11,
+                width: 40,
+                height: 40,
+                borderRadius: 13,
                 alignItems: 'center',
                 justifyContent: 'center',
               }}>
-              <Box size={18} color="#FFFFFF" strokeWidth={2.2} />
+              <Box size={19} color="#FFFFFF" strokeWidth={2.2} />
             </LinearGradient>
             <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 15, fontWeight: '800', color: textPrimary }}>
+              <Text style={{ fontSize: 15.5, fontWeight: '900', color: textPrimary }}>
                 Resource Centre
               </Text>
               <Text style={{ fontSize: 11, color: textMuted }} numberOfLines={1}>
@@ -102,105 +116,98 @@ export default function ResourceCentreCard({
             </View>
           </View>
 
-          {summary.readyForCollectionCount > 0 && (
+          {summary.readyForCollectionCount > 0 ? (
             <View
               style={{
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 4,
-                paddingHorizontal: 8,
-                paddingVertical: 4,
+                paddingHorizontal: 9,
+                paddingVertical: 5,
                 borderRadius: 999,
-                backgroundColor: isDark ? 'rgba(16,185,129,0.18)' : '#ECFDF5',
+                backgroundColor: isDark ? 'rgba(16,185,129,0.2)' : '#ECFDF5',
+                borderWidth: 1,
+                borderColor: isDark ? 'rgba(52,211,153,0.35)' : '#A7F3D0',
               }}>
-              <PackageCheck size={11} color="#059669" />
-              <Text style={{ fontSize: 10, fontWeight: '800', color: isDark ? '#6EE7B7' : '#047857' }}>
-                {summary.readyForCollectionCount} Ready
+              <PackageCheck size={12} color={isDark ? '#6EE7B7' : '#059669'} />
+              <Text style={{ fontSize: 10.5, fontWeight: '800', color: isDark ? '#6EE7B7' : '#047857' }}>
+                {summary.readyForCollectionCount} Collect Ready
+              </Text>
+            </View>
+          ) : (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                paddingHorizontal: 9,
+                paddingVertical: 5,
+                borderRadius: 999,
+                backgroundColor: subSurface,
+                borderWidth: 1,
+                borderColor: subBorder,
+              }}>
+              <CheckCircle2 size={12} color="#0284C7" />
+              <Text style={{ fontSize: 10.5, fontWeight: '800', color: textMuted }}>
+                {summary.activeRequestsCount} Active
               </Text>
             </View>
           )}
         </View>
 
-        <View style={{ flexDirection: 'row', gap: 7, marginTop: 11 }}>
-          <View
-            style={{
-              flex: 1,
-              paddingVertical: 7,
-              paddingHorizontal: 8,
-              borderRadius: 11,
-              backgroundColor: subSurface,
-              borderWidth: 1,
-              borderColor: subBorder,
-            }}>
-            <Text style={{ fontSize: 15, fontWeight: '900', color: textPrimary }}>
-              {summary.activeRequestsCount}
-            </Text>
-            <Text style={{ fontSize: 10, fontWeight: '700', color: textMuted }} numberOfLines={1}>
-              Active
-            </Text>
-          </View>
-          <View
-            style={{
-              flex: 1,
-              paddingVertical: 7,
-              paddingHorizontal: 8,
-              borderRadius: 11,
-              backgroundColor: subSurface,
-              borderWidth: 1,
-              borderColor: subBorder,
-            }}>
-            <Text style={{ fontSize: 15, fontWeight: '900', color: '#D97706' }}>
-              {summary.pendingApprovalCount}
-            </Text>
-            <Text style={{ fontSize: 10, fontWeight: '700', color: textMuted }} numberOfLines={1}>
-              Pending
-            </Text>
-          </View>
-          <View
-            style={{
-              flex: 1,
-              paddingVertical: 7,
-              paddingHorizontal: 8,
-              borderRadius: 11,
-              backgroundColor: subSurface,
-              borderWidth: 1,
-              borderColor: subBorder,
-            }}>
-            <Text style={{ fontSize: 15, fontWeight: '900', color: '#0D9488' }}>
-              {summary.approvedCount}
-            </Text>
-            <Text style={{ fontSize: 10, fontWeight: '700', color: textMuted }} numberOfLines={1}>
-              Approved
-            </Text>
-          </View>
-          <View
-            style={{
-              flex: 1,
-              paddingVertical: 7,
-              paddingHorizontal: 8,
-              borderRadius: 11,
-              backgroundColor: subSurface,
-              borderWidth: 1,
-              borderColor: subBorder,
-            }}>
-            <Text
+        {/* 4-Tile KPI Grid */}
+        <View style={{ flexDirection: 'row', gap: 7, marginTop: 12 }}>
+          {[
+            { label: 'Active', value: summary.activeRequestsCount, color: textPrimary, Icon: Box },
+            { label: 'Pending', value: summary.pendingApprovalCount, color: '#D97706', Icon: Clock },
+            { label: 'Approved', value: summary.approvedCount, color: '#0D9488', Icon: PackageCheck },
+            {
+              label: 'Returns',
+              value: summary.outstandingReturnsCount,
+              color: summary.outstandingReturnsCount > 0 ? '#DC2626' : textPrimary,
+              Icon: RotateCcw,
+            },
+          ].map((tile) => (
+            <View
+              key={tile.label}
               style={{
-                fontSize: 15,
-                fontWeight: '900',
-                color: summary.outstandingReturnsCount > 0 ? '#DC2626' : textPrimary,
+                flex: 1,
+                padding: 9,
+                borderRadius: 12,
+                backgroundColor: subSurface,
+                borderWidth: 1,
+                borderColor: subBorder,
+                gap: 2,
               }}>
-              {summary.outstandingReturnsCount}
-            </Text>
-            <Text style={{ fontSize: 10, fontWeight: '700', color: textMuted }} numberOfLines={1}>
-              Returns
-            </Text>
-          </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: tile.color }}>
+                  {tile.value}
+                </Text>
+                <tile.Icon size={12} color={tile.color} />
+              </View>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: textMuted }} numberOfLines={1}>
+                {tile.label}
+              </Text>
+            </View>
+          ))}
         </View>
 
         {summary.outstandingReturnsCount > 0 && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 8 }}>
-            <RotateCcw size={12} color="#D97706" />
-            <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#FCD34D' : '#B45309' }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              marginTop: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 7,
+              borderRadius: 11,
+              backgroundColor: isDark ? 'rgba(245,158,11,0.14)' : '#FFFBEB',
+              borderWidth: 1,
+              borderColor: isDark ? 'rgba(251,191,36,0.3)' : '#FDE68A',
+            }}>
+            <RotateCcw size={13} color={isDark ? '#FCD34D' : '#B45309'} />
+            <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#FCD34D' : '#B45309', flex: 1 }}>
               {summary.outstandingReturnsCount} item{summary.outstandingReturnsCount > 1 ? 's' : ''}{' '}
               awaiting field return or reconciliation.
             </Text>
@@ -208,22 +215,22 @@ export default function ResourceCentreCard({
         )}
 
         <TouchableOpacity
-          onPress={onOpenResourceCentre}
-          activeOpacity={0.85}
-          style={{ marginTop: 11, borderRadius: 13, overflow: 'hidden' }}>
+          onPress={openCentre}
+          activeOpacity={0.86}
+          style={{ marginTop: 12, borderRadius: 14, overflow: 'hidden' }}>
           <LinearGradient
             colors={['#0284C7', '#0D9488']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 0 }}
             style={{
-              paddingVertical: 10,
+              paddingVertical: 11,
               paddingHorizontal: 14,
               flexDirection: 'row',
               alignItems: 'center',
               justifyContent: 'center',
               gap: 7,
             }}>
-            <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}>
+            <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#FFFFFF' }}>
               Open Resource Centre
             </Text>
             <ArrowRight size={15} color="#FFFFFF" strokeWidth={2.5} />

@@ -4,10 +4,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import {
   AlertTriangle,
-  ArrowRight,
+  ArrowUpRight,
   Box,
-  CheckCircle2,
   ClipboardList,
+  Cpu,
   Layers,
   PackageCheck,
   RotateCcw,
@@ -15,6 +15,13 @@ import {
 import { useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
+import { getSpatialTheme } from 'lib/spatialTheme';
+import {
+  FuturisticBeaconBadge,
+  RadialTelemetryRing,
+  SpatialGlassCard,
+  getRequestStatusTone,
+} from 'components/shared/ResourceUiPrimitives';
 
 interface UnitOfficerResourceSummaryCardProps {
   userId?: Id<'users'>;
@@ -26,6 +33,7 @@ export default function UnitOfficerResourceSummaryCard({
   onOpenResourceConsole,
 }: UnitOfficerResourceSummaryCardProps) {
   const isDark = useColorScheme() === 'dark';
+  const spatial = getSpatialTheme(isDark);
 
   const reqData = useQuery(
     api.resources.getUnitOfficerResourceRequests,
@@ -36,31 +44,14 @@ export default function UnitOfficerResourceSummaryCard({
     userId ? { userId } : 'skip'
   );
 
-  const cardBg = isDark ? '#0F172A' : '#FFFFFF';
-  const cardBorder = isDark ? 'rgba(45, 212, 191, 0.28)' : '#CCFBF1';
-  const subSurface = isDark ? '#1E293B' : '#F8FAFC';
-  const subBorder = isDark ? '#334155' : '#E2E8F0';
-  const textPrimary = isDark ? '#F8FAFC' : '#0F172A';
-  const textMuted = isDark ? '#94A3B8' : '#64748B';
-
   if (reqData === undefined || dashData === undefined) {
     return (
-      <View
-        style={{
-          padding: 16,
-          borderRadius: 24,
-          backgroundColor: cardBg,
-          borderWidth: 1,
-          borderColor: cardBorder,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 10,
-        }}>
-        <ActivityIndicator size="small" color="#0D9488" />
-        <Text style={{ fontSize: 13, fontWeight: '600', color: textMuted }}>
-          Loading Resource Management overview...
+      <SpatialGlassCard isDark={isDark} innerStyle={{ padding: 16, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <ActivityIndicator size="small" color={spatial.accentCyan} />
+        <Text style={{ fontSize: 13, fontWeight: '700', color: spatial.textSecondary }}>
+          Syncing Resource Command HUD...
         </Text>
-      </View>
+      </SpatialGlassCard>
     );
   }
 
@@ -72,160 +63,161 @@ export default function UnitOfficerResourceSummaryCard({
     inv.totalItems > 0 ? Math.round((healthyItems / inv.totalItems) * 100) : 100;
   const activeAllocCount = (dashData.activeAllocations ?? []).length;
 
+  const badgeTone =
+    s.urgentCount > 0
+      ? getRequestStatusTone('rejected', isDark)
+      : getRequestStatusTone('completed', isDark);
+
   const openConsole = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     onOpenResourceConsole();
   };
 
   return (
-    <View
-      style={{
-        borderRadius: 24,
-        backgroundColor: cardBg,
-        borderWidth: 1,
-        borderColor: cardBorder,
-        overflow: 'hidden',
-        shadowColor: isDark ? '#000' : '#0D9488',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: isDark ? 0.38 : 0.1,
-        shadowRadius: 14,
-        elevation: 5,
-      }}>
+    <SpatialGlassCard isDark={isDark} highlighted>
       <LinearGradient
         colors={
           isDark
-            ? ['rgba(13, 148, 136, 0.26)', 'rgba(2, 132, 199, 0.08)', 'rgba(15, 23, 42, 0)']
-            : ['rgba(20, 184, 166, 0.14)', 'rgba(14, 165, 233, 0.05)', 'rgba(255, 255, 255, 0)']
+            ? ['rgba(34, 211, 238, 0.14)', 'rgba(16, 185, 129, 0.08)', 'rgba(11, 17, 32, 0)']
+            : ['rgba(8, 145, 178, 0.10)', 'rgba(16, 185, 129, 0.06)', 'rgba(255, 255, 255, 0)']
         }
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={{ padding: 16 }}>
-        {/* Header Row */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        style={{ padding: 16, gap: 13 }}>
+        {/* Spatial Header */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 }}>
             <LinearGradient
-              colors={['#0D9488', '#0284C7']}
+              colors={['#0891B2', '#10B981']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
               style={{
-                width: 40,
-                height: 40,
-                borderRadius: 13,
+                width: 42,
+                height: 42,
+                borderRadius: 14,
                 alignItems: 'center',
                 justifyContent: 'center',
+                borderWidth: 1,
+                borderColor: 'rgba(255,255,255,0.28)',
               }}>
               <Box size={20} color="#FFFFFF" strokeWidth={2.2} />
             </LinearGradient>
             <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 15.5, fontWeight: '900', color: textPrimary }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <Cpu size={10} color={spatial.accentCyan} />
+                <Text
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: '900',
+                    color: spatial.accentCyan,
+                    letterSpacing: 1.1,
+                  }}>
+                  LOGISTICS COMMAND
+                </Text>
+              </View>
+              <Text style={{ fontSize: 16, fontWeight: '900', color: spatial.textPrimary }}>
                 Resource Management
               </Text>
-              <Text style={{ fontSize: 11, color: textMuted }} numberOfLines={1}>
-                Approvals, depot stock, equipment &amp; returns
-              </Text>
             </View>
           </View>
 
-          {s.urgentCount > 0 ? (
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 4,
-                paddingHorizontal: 9,
-                paddingVertical: 5,
-                borderRadius: 999,
-                backgroundColor: isDark ? 'rgba(239,68,68,0.22)' : '#FEE2E2',
-                borderWidth: 1,
-                borderColor: isDark ? 'rgba(248,113,113,0.4)' : '#FECACA',
-              }}>
-              <AlertTriangle size={12} color={isDark ? '#FCA5A5' : '#DC2626'} />
-              <Text style={{ fontSize: 10.5, fontWeight: '800', color: isDark ? '#FCA5A5' : '#DC2626' }}>
-                {s.urgentCount} Urgent
-              </Text>
-            </View>
-          ) : (
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 4,
-                paddingHorizontal: 9,
-                paddingVertical: 5,
-                borderRadius: 999,
-                backgroundColor: isDark ? 'rgba(16,185,129,0.2)' : '#ECFDF5',
-                borderWidth: 1,
-                borderColor: isDark ? 'rgba(52,211,153,0.35)' : '#A7F3D0',
-              }}>
-              <CheckCircle2 size={12} color={isDark ? '#6EE7B7' : '#059669'} />
-              <Text style={{ fontSize: 10.5, fontWeight: '800', color: isDark ? '#6EE7B7' : '#047857' }}>
-                {s.completedCount} Done
-              </Text>
-            </View>
-          )}
+          <FuturisticBeaconBadge
+            label={s.urgentCount > 0 ? `${s.urgentCount} URGENT` : `${s.completedCount} DONE`}
+            tone={badgeTone}
+          />
         </View>
 
-        {/* Depot Stock Readiness Meter */}
+        {/* HUD Telemetry Split Panel */}
         <View
           style={{
-            marginTop: 12,
-            padding: 11,
-            borderRadius: 14,
-            backgroundColor: subSurface,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 13,
+            padding: 12,
+            borderRadius: 18,
+            backgroundColor: spatial.surfaceMuted,
             borderWidth: 1,
-            borderColor: subBorder,
-            gap: 6,
+            borderColor: spatial.borderHairline,
           }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <RadialTelemetryRing
+            percentage={stockHealthPct}
+            size={66}
+            strokeWidth={6}
+            centerValue={`${stockHealthPct}%`}
+            centerSublabel="STOCK"
+            isDark={isDark}
+            gradientId="uoSummaryStockRing"
+          />
+          <View style={{ flex: 1, gap: 6 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <Layers size={13} color="#0D9488" />
-              <Text style={{ fontSize: 11.5, fontWeight: '800', color: textPrimary }}>
-                City Stock Readiness
+              <Layers size={13} color={spatial.accentBright} />
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: spatial.textPrimary }}>
+                City Depot Readiness
               </Text>
             </View>
-            <Text style={{ fontSize: 11.5, fontWeight: '900', color: stockHealthPct >= 75 ? '#0D9488' : '#D97706' }}>
-              {stockHealthPct}% healthy ({inv.totalItems} SKUs · {activeAllocCount} active)
-            </Text>
-          </View>
-          <View
-            style={{
-              height: 6,
-              borderRadius: 999,
-              backgroundColor: isDark ? '#0F172A' : '#E2E8F0',
-              overflow: 'hidden',
-            }}>
-            <LinearGradient
-              colors={stockHealthPct >= 75 ? ['#10B981', '#0284C7'] : ['#F59E0B', '#DC2626']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={{ height: '100%', width: `${stockHealthPct}%`, borderRadius: 999 }}
-            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {[
+                { label: `${inv.totalItems} SKUs`, color: spatial.textSecondary },
+                { label: `${activeAllocCount} Custody`, color: spatial.accentCyan },
+                {
+                  label: `${inv.lowStockItems} Low`,
+                  color: inv.lowStockItems > 0 ? spatial.warning : spatial.textMuted,
+                },
+              ].map((pill) => (
+                <View
+                  key={pill.label}
+                  style={{
+                    paddingHorizontal: 7,
+                    paddingVertical: 3,
+                    borderRadius: 8,
+                    backgroundColor: isDark ? 'rgba(15, 23, 42, 0.7)' : '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: spatial.borderHairline,
+                  }}>
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: '800',
+                      color: pill.color,
+                      fontVariant: ['tabular-nums'],
+                    }}>
+                    {pill.label}
+                  </Text>
+                </View>
+              ))}
+            </View>
           </View>
         </View>
 
-        {/* 4-Tile KPI Grid */}
-        <View style={{ flexDirection: 'row', gap: 7, marginTop: 10 }}>
+        {/* 4 Spatial Metric Nodes */}
+        <View style={{ flexDirection: 'row', gap: 7 }}>
           {[
             {
               label: 'Pending',
               value: s.pendingCount,
-              color: s.pendingCount > 0 ? '#D97706' : textPrimary,
+              color: s.pendingCount > 0 ? spatial.warning : spatial.textPrimary,
+              barColor: '#F59E0B',
               Icon: ClipboardList,
             },
             {
               label: 'Approved',
               value: s.approvedCount,
-              color: '#0D9488',
+              color: spatial.accentBright,
+              barColor: '#10B981',
               Icon: PackageCheck,
             },
             {
               label: 'Issued',
               value: s.awaitingAckCount,
-              color: '#0284C7',
+              color: spatial.accentCyan,
+              barColor: '#22D3EE',
               Icon: Box,
             },
             {
               label: 'Returns',
               value: s.outstandingReturnsCount,
-              color: s.outstandingReturnsCount > 0 ? '#DC2626' : textPrimary,
+              color: s.outstandingReturnsCount > 0 ? spatial.danger : spatial.textPrimary,
+              barColor: '#EF4444',
               Icon: RotateCcw,
             },
           ].map((tile) => (
@@ -233,22 +225,30 @@ export default function UnitOfficerResourceSummaryCard({
               key={tile.label}
               style={{
                 flex: 1,
-                padding: 9,
-                borderRadius: 12,
-                backgroundColor: subSurface,
+                borderRadius: 14,
+                backgroundColor: spatial.surfaceMuted,
                 borderWidth: 1,
-                borderColor: subBorder,
-                gap: 2,
+                borderColor: spatial.borderHairline,
+                overflow: 'hidden',
               }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 16, fontWeight: '900', color: tile.color }}>
-                  {tile.value}
+              <View style={{ height: 2.5, backgroundColor: tile.barColor, opacity: 0.85 }} />
+              <View style={{ padding: 9, gap: 3 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text
+                    style={{
+                      fontSize: 16.5,
+                      fontWeight: '900',
+                      color: tile.color,
+                      fontVariant: ['tabular-nums'],
+                    }}>
+                    {tile.value}
+                  </Text>
+                  <tile.Icon size={12} color={tile.color} />
+                </View>
+                <Text style={{ fontSize: 10, fontWeight: '700', color: spatial.textMuted }} numberOfLines={1}>
+                  {tile.label}
                 </Text>
-                <tile.Icon size={12} color={tile.color} />
               </View>
-              <Text style={{ fontSize: 10, fontWeight: '700', color: textMuted }} numberOfLines={1}>
-                {tile.label}
-              </Text>
             </View>
           ))}
         </View>
@@ -258,17 +258,16 @@ export default function UnitOfficerResourceSummaryCard({
             style={{
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 6,
-              marginTop: 10,
-              paddingHorizontal: 10,
-              paddingVertical: 7,
-              borderRadius: 11,
-              backgroundColor: isDark ? 'rgba(245,158,11,0.14)' : '#FFFBEB',
+              gap: 7,
+              paddingHorizontal: 11,
+              paddingVertical: 8,
+              borderRadius: 12,
+              backgroundColor: spatial.warningSoftBg,
               borderWidth: 1,
-              borderColor: isDark ? 'rgba(251,191,36,0.3)' : '#FDE68A',
+              borderColor: isDark ? 'rgba(251, 191, 36, 0.34)' : 'rgba(217, 119, 6, 0.25)',
             }}>
-            <AlertTriangle size={13} color={isDark ? '#FCD34D' : '#B45309'} />
-            <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#FCD34D' : '#B45309', flex: 1 }}>
+            <AlertTriangle size={13} color={spatial.warning} />
+            <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.warning, flex: 1 }}>
               {s.awaitingAvailabilityCount} awaiting stock · {openEscCount} escalation
               {openEscCount === 1 ? '' : 's'} · {inv.outOfStockItems} out-of-stock SKU
               {inv.outOfStockItems === 1 ? '' : 's'}
@@ -276,29 +275,35 @@ export default function UnitOfficerResourceSummaryCard({
           </View>
         )}
 
+        {/* Luminous Command Action */}
         <TouchableOpacity
           onPress={openConsole}
-          activeOpacity={0.86}
-          style={{ marginTop: 12, borderRadius: 14, overflow: 'hidden' }}>
+          activeOpacity={0.85}
+          style={{
+            borderRadius: 15,
+            overflow: 'hidden',
+            borderWidth: 1,
+            borderColor: 'rgba(255,255,255,0.22)',
+          }}>
           <LinearGradient
-            colors={['#0D9488', '#0284C7']}
+            colors={['#0891B2', '#0D9488', '#10B981']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 0 }}
             style={{
-              paddingVertical: 11.5,
-              paddingHorizontal: 14,
+              paddingVertical: 12,
+              paddingHorizontal: 16,
               flexDirection: 'row',
               alignItems: 'center',
               justifyContent: 'center',
               gap: 7,
             }}>
-            <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#FFFFFF' }}>
-              Open Resource Management Console
+            <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF', letterSpacing: 0.2 }}>
+              Launch Resource Console
             </Text>
-            <ArrowRight size={15} color="#FFFFFF" strokeWidth={2.5} />
+            <ArrowUpRight size={16} color="#FFFFFF" strokeWidth={2.6} />
           </LinearGradient>
         </TouchableOpacity>
       </LinearGradient>
-    </View>
+    </SpatialGlassCard>
   );
 }

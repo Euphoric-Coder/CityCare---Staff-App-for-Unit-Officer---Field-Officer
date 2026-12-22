@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   ScrollView,
   Text,
   TextInput,
@@ -11,6 +12,7 @@ import {
   useColorScheme,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { useNavigation } from '@react-navigation/native';
@@ -22,6 +24,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Cpu,
   ExternalLink,
   Flame,
   History,
@@ -48,8 +51,12 @@ import {
   getResourceTypeLabel,
   getUnitLabel,
 } from 'lib/resourceConfig';
+import { getSpatialTheme } from 'lib/spatialTheme';
 import {
+  FuturisticBeaconBadge,
+  RadialTelemetryRing,
   ResourceLifecycleStepper,
+  SpatialGlassCard,
   StockHealthBar,
   formatResourceTimestamp,
   getAvailabilityTone,
@@ -86,6 +93,7 @@ export default function UnitOfficerResourceCentreScreen() {
   const navigation = useNavigation<any>();
   const user = useUser();
   const isDark = useColorScheme() === 'dark';
+  const spatial = getSpatialTheme(isDark);
   const insets = useSafeAreaInsets();
   const userId = user?.id as Id<'users'> | undefined;
 
@@ -132,15 +140,19 @@ export default function UnitOfficerResourceCentreScreen() {
   const [retCondition, setRetCondition] = useState<ResourceCondition>('operational');
   const [retNotes, setRetNotes] = useState('');
 
-  const bgMain = isDark ? '#020617' : '#F1F5F9';
-  const cardBg = isDark ? '#0F172A' : '#FFFFFF';
-  const borderCol = isDark ? '#1E293B' : '#E2E8F0';
-  const subSurface = isDark ? '#1E293B' : '#F8FAFC';
-  const textPrimary = isDark ? '#F8FAFC' : '#0F172A';
-  const textMuted = isDark ? '#94A3B8' : '#64748B';
+  const bgMain = isDark ? '#030712' : '#EEF2F7';
 
   const requests = reqData?.requests ?? EMPTY_LIST;
   const openEscalations = dashData?.openEscalations ?? EMPTY_LIST;
+  const invSum = dashData?.inventorySummary;
+  const stockReadinessPct =
+    invSum && invSum.totalItems > 0
+      ? Math.round(
+          (Math.max(0, invSum.totalItems - invSum.lowStockItems - invSum.outOfStockItems) /
+            invSum.totalItems) *
+            100
+        )
+      : 100;
 
   const selectedReq = useMemo(
     () =>
@@ -368,57 +380,73 @@ export default function UnitOfficerResourceCentreScreen() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: bgMain }} edges={['top']}>
-      {/* Hero Command Header */}
+      {/* Spatial Cockpit Header */}
       <LinearGradient
-        colors={isDark ? ['#0F172A', '#064E3B', '#0C4A6E'] : ['#0F766E', '#0D9488', '#0284C7']}
+        colors={
+          isDark
+            ? ['#020617', '#082F49', '#064E3B']
+            : ['#0F172A', '#0E7490', '#059669']
+        }
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 14, gap: 11 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        style={{
+          paddingHorizontal: 16,
+          paddingTop: 10,
+          paddingBottom: 15,
+          gap: 12,
+          borderBottomLeftRadius: 26,
+          borderBottomRightRadius: 26,
+        }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             style={{
-              width: 38,
-              height: 38,
-              borderRadius: 12,
-              backgroundColor: 'rgba(255,255,255,0.16)',
+              width: 40,
+              height: 40,
+              borderRadius: 14,
+              backgroundColor: 'rgba(255,255,255,0.12)',
               borderWidth: 1,
-              borderColor: 'rgba(255,255,255,0.2)',
+              borderColor: 'rgba(255,255,255,0.22)',
               alignItems: 'center',
               justifyContent: 'center',
             }}>
             <ArrowLeft size={20} color="#FFFFFF" />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 17.5, fontWeight: '900', color: '#FFFFFF', letterSpacing: -0.2 }}>
-              Resource Command Console
-            </Text>
-            <Text style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.85)' }}>
-              Approvals, stock reservations, issuance, returns &amp; escalations
-            </Text>
-          </View>
-          {dashData?.inventorySummary && (
-            <View
-              style={{
-                paddingHorizontal: 9,
-                paddingVertical: 5,
-                borderRadius: 11,
-                backgroundColor: 'rgba(255,255,255,0.16)',
-              }}>
-              <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#FFFFFF' }}>
-                {dashData.inventorySummary.totalItems} SKUs
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <Cpu size={11} color="#67E8F9" />
+              <Text
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: '900',
+                  color: '#67E8F9',
+                  letterSpacing: 1.15,
+                }}>
+                UNIT LOGISTICS · TELEMETRY HUB
               </Text>
             </View>
-          )}
+            <Text style={{ fontSize: 18.5, fontWeight: '900', color: '#FFFFFF', letterSpacing: -0.3 }}>
+              Resource Command
+            </Text>
+          </View>
+          <RadialTelemetryRing
+            percentage={stockReadinessPct}
+            size={48}
+            strokeWidth={4.5}
+            centerValue={`${stockReadinessPct}%`}
+            isDark={isDark}
+            gradientId="uoHeaderStockRing"
+            invertColors
+          />
         </View>
 
-        {/* Interactive KPI Strip — Tapping switches directly to that queue */}
+        {/* Frosted HUD Telemetry Dock */}
         {summary && (
           <View
             style={{
               flexDirection: 'row',
-              borderRadius: 15,
-              backgroundColor: 'rgba(255,255,255,0.14)',
+              borderRadius: 16,
+              backgroundColor: 'rgba(255,255,255,0.11)',
               borderWidth: 1,
               borderColor: 'rgba(255,255,255,0.18)',
               paddingVertical: 8,
@@ -436,32 +464,55 @@ export default function UnitOfficerResourceCentreScreen() {
                 },
                 { label: 'Returns', count: summary.outstandingReturnsCount, tab: 'returns' as UOTabKey },
               ]
-            ).map((kpi, idx) => (
-              <TouchableOpacity
-                key={kpi.label}
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  setActiveTab(kpi.tab);
-                  setUrgentOnly(Boolean(kpi.urgent));
-                }}
-                style={{
-                  flex: 1,
-                  alignItems: 'center',
-                  borderLeftWidth: idx === 0 ? 0 : 1,
-                  borderLeftColor: 'rgba(255,255,255,0.15)',
-                }}>
-                <Text style={{ fontSize: 15, fontWeight: '900', color: '#FFFFFF' }}>{kpi.count}</Text>
-                <Text style={{ fontSize: 9.5, fontWeight: '700', color: 'rgba(255,255,255,0.86)' }}>
-                  {kpi.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
+            ).map((kpi, idx) => {
+              const selected = activeTab === kpi.tab && Boolean(kpi.urgent) === urgentOnly;
+              return (
+                <TouchableOpacity
+                  key={kpi.label}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setActiveTab(kpi.tab);
+                    setUrgentOnly(Boolean(kpi.urgent));
+                  }}
+                  style={{
+                    flex: 1,
+                    alignItems: 'center',
+                    paddingVertical: 2,
+                    borderLeftWidth: idx === 0 ? 0 : 1,
+                    borderLeftColor: 'rgba(255,255,255,0.14)',
+                  }}>
+                  <Text
+                    style={{
+                      fontSize: 15.5,
+                      fontWeight: '900',
+                      color: '#FFFFFF',
+                      fontVariant: ['tabular-nums'],
+                    }}>
+                    {kpi.count}
+                  </Text>
+                  <Text style={{ fontSize: 9.5, fontWeight: '700', color: 'rgba(255,255,255,0.82)' }}>
+                    {kpi.label}
+                  </Text>
+                  {selected && (
+                    <View
+                      style={{
+                        marginTop: 3,
+                        width: 16,
+                        height: 2.5,
+                        borderRadius: 999,
+                        backgroundColor: '#67E8F9',
+                      }}
+                    />
+                  )}
+                </TouchableOpacity>
+              );
+            })}
           </View>
         )}
       </LinearGradient>
 
-      {/* Search + Quick Filters */}
-      <View style={{ paddingHorizontal: 16, paddingTop: 11, gap: 9 }}>
+      {/* Command Search + Spatial Queue Filter Bar */}
+      <View style={{ paddingHorizontal: 16, paddingTop: 12, gap: 9 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <View
             style={{
@@ -469,27 +520,27 @@ export default function UnitOfficerResourceCentreScreen() {
               flexDirection: 'row',
               alignItems: 'center',
               gap: 8,
-              paddingHorizontal: 12,
-              borderRadius: 13,
-              backgroundColor: cardBg,
+              paddingHorizontal: 13,
+              borderRadius: 15,
+              backgroundColor: spatial.surfaceOpaque,
               borderWidth: 1,
-              borderColor: borderCol,
+              borderColor: spatial.borderHairline,
             }}>
-            <Search size={15} color={textMuted} />
+            <Search size={15} color={spatial.accentCyan} />
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
               placeholder={
                 activeTab === 'inventory'
                   ? 'Search SKU, item name, depot...'
-                  : 'Search #request, #issue, officer, item...'
+                  : 'Jump to #request, #issue, officer, item...'
               }
-              placeholderTextColor={textMuted}
-              style={{ flex: 1, paddingVertical: 9.5, color: textPrimary, fontSize: 13 }}
+              placeholderTextColor={spatial.textMuted}
+              style={{ flex: 1, paddingVertical: 10, color: spatial.textPrimary, fontSize: 13 }}
             />
             {searchQuery.length > 0 && (
               <TouchableOpacity onPress={() => setSearchQuery('')}>
-                <X size={15} color={textMuted} />
+                <X size={15} color={spatial.textMuted} />
               </TouchableOpacity>
             )}
           </View>
@@ -504,19 +555,19 @@ export default function UnitOfficerResourceCentreScreen() {
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 4,
-                paddingHorizontal: 11,
-                paddingVertical: 10,
-                borderRadius: 13,
-                backgroundColor: urgentOnly ? '#DC2626' : cardBg,
+                paddingHorizontal: 12,
+                paddingVertical: 10.5,
+                borderRadius: 15,
+                backgroundColor: urgentOnly ? '#DC2626' : spatial.surfaceOpaque,
                 borderWidth: 1,
-                borderColor: urgentOnly ? '#DC2626' : borderCol,
+                borderColor: urgentOnly ? '#DC2626' : spatial.borderHairline,
               }}>
-              <Flame size={14} color={urgentOnly ? '#FFFFFF' : '#DC2626'} />
+              <Flame size={14} color={urgentOnly ? '#FFFFFF' : '#EF4444'} />
               <Text
                 style={{
                   fontSize: 11.5,
                   fontWeight: '800',
-                  color: urgentOnly ? '#FFFFFF' : textPrimary,
+                  color: urgentOnly ? '#FFFFFF' : spatial.textPrimary,
                 }}>
                 Urgent
               </Text>
@@ -531,19 +582,19 @@ export default function UnitOfficerResourceCentreScreen() {
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 4,
-                paddingHorizontal: 11,
-                paddingVertical: 10,
-                borderRadius: 13,
-                backgroundColor: lowStockOnly ? '#D97706' : cardBg,
+                paddingHorizontal: 12,
+                paddingVertical: 10.5,
+                borderRadius: 15,
+                backgroundColor: lowStockOnly ? '#D97706' : spatial.surfaceOpaque,
                 borderWidth: 1,
-                borderColor: lowStockOnly ? '#D97706' : borderCol,
+                borderColor: lowStockOnly ? '#D97706' : spatial.borderHairline,
               }}>
-              <AlertTriangle size={14} color={lowStockOnly ? '#FFFFFF' : '#D97706'} />
+              <AlertTriangle size={14} color={lowStockOnly ? '#FFFFFF' : '#F59E0B'} />
               <Text
                 style={{
                   fontSize: 11.5,
                   fontWeight: '800',
-                  color: lowStockOnly ? '#FFFFFF' : textPrimary,
+                  color: lowStockOnly ? '#FFFFFF' : spatial.textPrimary,
                 }}>
                 Low
               </Text>
@@ -551,7 +602,7 @@ export default function UnitOfficerResourceCentreScreen() {
           )}
         </View>
 
-        {/* Queue Section Tabs */}
+        {/* Queue Pills */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -578,41 +629,75 @@ export default function UnitOfficerResourceCentreScreen() {
                   Haptics.selectionAsync().catch(() => {});
                   setActiveTab(tab.key);
                 }}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  paddingHorizontal: 12,
-                  paddingVertical: 7.5,
-                  borderRadius: 999,
-                  backgroundColor: active ? '#0D9488' : cardBg,
-                  borderWidth: 1,
-                  borderColor: active ? '#0D9488' : borderCol,
-                }}>
-                <Text
-                  style={{
-                    fontSize: 12,
-                    fontWeight: '800',
-                    color: active ? '#FFFFFF' : textPrimary,
-                  }}>
-                  {tab.label}
-                </Text>
-                <View
-                  style={{
-                    paddingHorizontal: 6,
-                    paddingVertical: 1.5,
-                    borderRadius: 999,
-                    backgroundColor: active ? 'rgba(255,255,255,0.22)' : subSurface,
-                  }}>
-                  <Text
+                style={{ borderRadius: 999, overflow: 'hidden' }}>
+                {active ? (
+                  <LinearGradient
+                    colors={['#0891B2', '#10B981']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
                     style={{
-                      fontSize: 10,
-                      fontWeight: '900',
-                      color: active ? '#FFFFFF' : textMuted,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 13,
+                      paddingVertical: 8,
                     }}>
-                    {tab.count}
-                  </Text>
-                </View>
+                    <Text style={{ fontSize: 12, fontWeight: '900', color: '#FFFFFF' }}>
+                      {tab.label}
+                    </Text>
+                    <View
+                      style={{
+                        paddingHorizontal: 6,
+                        paddingVertical: 1.5,
+                        borderRadius: 999,
+                        backgroundColor: 'rgba(255,255,255,0.22)',
+                      }}>
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: '900',
+                          color: '#FFFFFF',
+                          fontVariant: ['tabular-nums'],
+                        }}>
+                        {tab.count}
+                      </Text>
+                    </View>
+                  </LinearGradient>
+                ) : (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 13,
+                      paddingVertical: 8,
+                      borderRadius: 999,
+                      backgroundColor: spatial.surfaceOpaque,
+                      borderWidth: 1,
+                      borderColor: spatial.borderHairline,
+                    }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.textSecondary }}>
+                      {tab.label}
+                    </Text>
+                    <View
+                      style={{
+                        paddingHorizontal: 6,
+                        paddingVertical: 1.5,
+                        borderRadius: 999,
+                        backgroundColor: spatial.surfaceMuted,
+                      }}>
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: '800',
+                          color: spatial.textMuted,
+                          fontVariant: ['tabular-nums'],
+                        }}>
+                        {tab.count}
+                      </Text>
+                    </View>
+                  </View>
+                )}
               </TouchableOpacity>
             );
           })}
@@ -630,18 +715,18 @@ export default function UnitOfficerResourceCentreScreen() {
                   key={tf.key}
                   onPress={() => setStockTypeFilter(tf.key)}
                   style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: 9,
-                    backgroundColor: active ? (isDark ? 'rgba(13,148,136,0.26)' : '#CCFBF1') : subSurface,
+                    paddingHorizontal: 11,
+                    paddingVertical: 5.5,
+                    borderRadius: 10,
+                    backgroundColor: active ? spatial.accentCyanSoftBg : spatial.surfaceOpaque,
                     borderWidth: 1,
-                    borderColor: active ? '#0D9488' : borderCol,
+                    borderColor: active ? spatial.accentCyan : spatial.borderHairline,
                   }}>
                   <Text
                     style={{
                       fontSize: 11,
                       fontWeight: '800',
-                      color: active ? (isDark ? '#5EEAD4' : '#0F766E') : textMuted,
+                      color: active ? spatial.accentCyan : spatial.textMuted,
                     }}>
                     {tf.label}
                   </Text>
@@ -652,91 +737,69 @@ export default function UnitOfficerResourceCentreScreen() {
         )}
       </View>
 
-      {/* Main Scrollable Workspace */}
+      {/* Main Spatial Workspace */}
       <ScrollView
         contentContainerStyle={{
           padding: 16,
-          gap: 12,
+          gap: 13,
           paddingBottom: Math.max(28, insets.bottom + 18),
         }}>
         {reqData === undefined || dashData === undefined ? (
-          <ActivityIndicator size="large" color="#0D9488" style={{ marginTop: 32 }} />
+          <ActivityIndicator size="large" color={spatial.accentCyan} style={{ marginTop: 32 }} />
         ) : activeTab === 'inventory' ? (
           filteredInventory.length === 0 ? (
-            <View
-              style={{
-                padding: 26,
-                borderRadius: 20,
-                backgroundColor: cardBg,
-                borderWidth: 1,
-                borderColor: borderCol,
-                alignItems: 'center',
-                gap: 8,
-              }}>
-              <PackageCheck size={30} color={textMuted} />
-              <Text style={{ fontSize: 14.5, fontWeight: '800', color: textPrimary }}>
-                No Matching Stock Items
+            <SpatialGlassCard isDark={isDark} innerStyle={{ padding: 28, alignItems: 'center', gap: 8 }}>
+              <PackageCheck size={32} color={spatial.textMuted} />
+              <Text style={{ fontSize: 15, fontWeight: '800', color: spatial.textPrimary }}>
+                No Matching Stock SKUs
               </Text>
-              <Text style={{ fontSize: 12, color: textMuted, textAlign: 'center' }}>
-                Adjust search text or resource type filters above.
+              <Text style={{ fontSize: 12, color: spatial.textMuted, textAlign: 'center' }}>
+                Adjust search query or resource type filters above.
               </Text>
-            </View>
+            </SpatialGlassCard>
           ) : (
             filteredInventory.map((inv: any) => {
               const visual = getResourceTypeVisual(inv.resourceType, isDark);
               const availTone = getAvailabilityTone(inv.availabilityStatus, isDark);
               const TypeIcon = visual.Icon;
+              const pct =
+                (inv.totalStock ?? 0) > 0
+                  ? Math.round(((inv.availableQuantity ?? 0) / inv.totalStock) * 100)
+                  : (inv.availableQuantity ?? 0) > 0
+                    ? 100
+                    : 0;
               return (
-                <View
-                  key={String(inv._id)}
-                  style={{
-                    padding: 14,
-                    borderRadius: 18,
-                    backgroundColor: cardBg,
-                    borderWidth: 1,
-                    borderColor: borderCol,
-                    gap: 10,
-                    shadowColor: '#000',
-                    shadowOffset: { width: 0, height: 2 },
-                    shadowOpacity: isDark ? 0.25 : 0.04,
-                    shadowRadius: 6,
-                    elevation: 2,
-                  }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <SpatialGlassCard key={String(inv._id)} isDark={isDark} innerStyle={{ padding: 15, gap: 11 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
                     <View
                       style={{
-                        width: 40,
-                        height: 40,
-                        borderRadius: 12,
+                        width: 42,
+                        height: 42,
+                        borderRadius: 13,
                         backgroundColor: visual.bg,
                         borderWidth: 1,
                         borderColor: visual.border,
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}>
-                      <TypeIcon size={18} color={visual.color} />
+                      <TypeIcon size={19} color={visual.color} />
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 14, fontWeight: '800', color: textPrimary }} numberOfLines={1}>
+                      <Text style={{ fontSize: 14.5, fontWeight: '800', color: spatial.textPrimary }} numberOfLines={1}>
                         {inv.resourceName}
                       </Text>
-                      <Text style={{ fontSize: 11, color: textMuted }} numberOfLines={1}>
+                      <Text style={{ fontSize: 11, color: spatial.textMuted }} numberOfLines={1}>
                         {inv.resourceCode} · {visual.label} · {inv.department}
                       </Text>
                     </View>
-                    <View
-                      style={{
-                        paddingHorizontal: 8,
-                        paddingVertical: 4,
-                        borderRadius: 999,
-                        backgroundColor: availTone.bg,
-                        borderWidth: 1,
-                        borderColor: availTone.border,
-                      }}>
-                      <Text style={{ fontSize: 10, fontWeight: '800', color: availTone.text }}>
-                        {getResourceAvailabilityLabel(inv.availabilityStatus)}
-                      </Text>
-                    </View>
+                    <RadialTelemetryRing
+                      percentage={pct}
+                      size={46}
+                      strokeWidth={4.5}
+                      centerValue={`${pct}%`}
+                      isDark={isDark}
+                      gradientId={`uoInv_${String(inv._id).slice(-6)}`}
+                    />
                   </View>
 
                   <StockHealthBar
@@ -750,115 +813,122 @@ export default function UnitOfficerResourceCentreScreen() {
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <View style={{ flexDirection: 'row', gap: 12 }}>
                       <View>
-                        <Text style={{ fontSize: 13.5, fontWeight: '900', color: availTone.text }}>
+                        <Text
+                          style={{
+                            fontSize: 13.5,
+                            fontWeight: '900',
+                            color: availTone.text,
+                            fontVariant: ['tabular-nums'],
+                          }}>
                           {inv.availableQuantity} {getUnitLabel(inv.unit)}
                         </Text>
-                        <Text style={{ fontSize: 9.5, fontWeight: '700', color: textMuted }}>Available</Text>
+                        <Text style={{ fontSize: 9.5, fontWeight: '700', color: spatial.textMuted }}>
+                          Available
+                        </Text>
                       </View>
                       <View>
-                        <Text style={{ fontSize: 13.5, fontWeight: '800', color: textPrimary }}>
+                        <Text
+                          style={{
+                            fontSize: 13.5,
+                            fontWeight: '800',
+                            color: spatial.textPrimary,
+                            fontVariant: ['tabular-nums'],
+                          }}>
                           {inv.reservedQuantity}
                         </Text>
-                        <Text style={{ fontSize: 9.5, fontWeight: '700', color: textMuted }}>Reserved</Text>
+                        <Text style={{ fontSize: 9.5, fontWeight: '700', color: spatial.textMuted }}>
+                          Reserved
+                        </Text>
                       </View>
                       <View>
-                        <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0284C7' }}>
+                        <Text
+                          style={{
+                            fontSize: 13.5,
+                            fontWeight: '800',
+                            color: spatial.accentCyan,
+                            fontVariant: ['tabular-nums'],
+                          }}>
                           {inv.issuedQuantity}
                         </Text>
-                        <Text style={{ fontSize: 9.5, fontWeight: '700', color: textMuted }}>Issued</Text>
+                        <Text style={{ fontSize: 9.5, fontWeight: '700', color: spatial.textMuted }}>
+                          Issued
+                        </Text>
                       </View>
                     </View>
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        paddingHorizontal: 8,
-                        paddingVertical: 4,
-                        borderRadius: 8,
-                        backgroundColor: subSurface,
-                        maxWidth: '48%',
-                      }}>
-                      <MapPin size={11} color={textMuted} />
-                      <Text style={{ fontSize: 10.5, fontWeight: '600', color: textMuted }} numberOfLines={1}>
-                        {inv.storageLocation}
-                      </Text>
-                    </View>
+
+                    <FuturisticBeaconBadge
+                      label={getResourceAvailabilityLabel(inv.availabilityStatus).toUpperCase()}
+                      tone={availTone}
+                    />
                   </View>
-                </View>
+
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      paddingHorizontal: 9,
+                      paddingVertical: 5,
+                      borderRadius: 9,
+                      backgroundColor: spatial.surfaceMuted,
+                    }}>
+                    <MapPin size={11} color={spatial.accentCyan} />
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: spatial.textSecondary }} numberOfLines={1}>
+                      {inv.storageLocation}
+                    </Text>
+                  </View>
+                </SpatialGlassCard>
               );
             })
           )
         ) : (
           <>
-            {/* Open City Admin Shortage Escalations Overview on Shortages Tab */}
             {activeTab === 'shortages' && openEscalations.length > 0 && (
-              <View style={{ gap: 8 }}>
-                <Text style={{ fontSize: 12, fontWeight: '900', color: '#D97706', letterSpacing: 0.4 }}>
+              <View style={{ gap: 9 }}>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '900',
+                    color: spatial.warning,
+                    letterSpacing: 0.9,
+                  }}>
                   ACTIVE CITY ADMIN ESCALATIONS ({openEscalations.length})
                 </Text>
                 {openEscalations.map((esc: any) => (
-                  <View
+                  <SpatialGlassCard
                     key={String(esc._id)}
-                    style={{
-                      padding: 13,
-                      borderRadius: 16,
-                      backgroundColor: isDark ? 'rgba(245,158,11,0.12)' : '#FFFBEB',
-                      borderWidth: 1,
-                      borderColor: isDark ? 'rgba(251,191,36,0.35)' : '#FDE68A',
-                      gap: 5,
-                    }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Text style={{ fontSize: 13, fontWeight: '900', color: textPrimary }}>
+                    isDark={isDark}
+                    accentOverride={spatial.warning}
+                    innerStyle={{ padding: 14, gap: 6 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <Text style={{ fontSize: 13.5, fontWeight: '900', color: spatial.textPrimary, flex: 1 }}>
                         #{esc.escalationCode} · {esc.resourceName}
                       </Text>
-                      <View
-                        style={{
-                          paddingHorizontal: 7,
-                          paddingVertical: 2.5,
-                          borderRadius: 999,
-                          backgroundColor: esc.priority === 'critical' ? '#FEE2E2' : '#FEF3C7',
-                        }}>
-                        <Text
-                          style={{
-                            fontSize: 9.5,
-                            fontWeight: '900',
-                            color: esc.priority === 'critical' ? '#DC2626' : '#B45309',
-                          }}>
-                          {String(esc.priority || 'high').toUpperCase()} · SHORTFALL {esc.shortfallQuantity}{' '}
-                          {getUnitLabel(esc.unit)}
-                        </Text>
-                      </View>
+                      <FuturisticBeaconBadge
+                        label={`SHORTFALL ${esc.shortfallQuantity} ${getUnitLabel(esc.unit)}`}
+                        tone={getRequestStatusTone(esc.priority === 'critical' ? 'rejected' : 'pending_approval', isDark)}
+                      />
                     </View>
-                    <Text style={{ fontSize: 11.5, color: textMuted }}>{esc.shortageExplanation}</Text>
-                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: isDark ? '#FCD34D' : '#92400E' }}>
-                      Status: {String(esc.status || 'open').replace(/_/g, ' ').toUpperCase()}
+                    <Text style={{ fontSize: 12, color: spatial.textSecondary }}>{esc.shortageExplanation}</Text>
+                    <Text style={{ fontSize: 10.5, fontWeight: '800', color: spatial.warning }}>
+                      STATUS: {String(esc.status || 'open').replace(/_/g, ' ').toUpperCase()}
                       {esc.slaImpactSummary ? ` · ${esc.slaImpactSummary}` : ''}
                     </Text>
-                  </View>
+                  </SpatialGlassCard>
                 ))}
               </View>
             )}
 
             {filteredRequests.length === 0 ? (
-              <View
-                style={{
-                  padding: 26,
-                  borderRadius: 20,
-                  backgroundColor: cardBg,
-                  borderWidth: 1,
-                  borderColor: borderCol,
-                  alignItems: 'center',
-                  gap: 8,
-                }}>
-                <PackageCheck size={30} color={textMuted} />
-                <Text style={{ fontSize: 14.5, fontWeight: '800', color: textPrimary }}>
-                  No Requests in This Queue
+              <SpatialGlassCard isDark={isDark} innerStyle={{ padding: 28, alignItems: 'center', gap: 8 }}>
+                <PackageCheck size={32} color={spatial.textMuted} />
+                <Text style={{ fontSize: 15, fontWeight: '800', color: spatial.textPrimary }}>
+                  Queue Clear
                 </Text>
-                <Text style={{ fontSize: 12, color: textMuted, textAlign: 'center' }}>
-                  Switch queue tabs above or clear search/urgent filters to inspect other requests.
+                <Text style={{ fontSize: 12, color: spatial.textMuted, textAlign: 'center' }}>
+                  Switch tabs or clear search/urgent filters to inspect other dispatch cycles.
                 </Text>
-              </View>
+              </SpatialGlassCard>
             ) : (
               filteredRequests.map((req: any) => {
                 const statusTone = getRequestStatusTone(req.status, isDark);
@@ -883,181 +953,183 @@ export default function UnitOfficerResourceCentreScreen() {
                   <TouchableOpacity
                     key={String(req._id)}
                     activeOpacity={0.86}
-                    onPress={() => openRequestDetail(req)}
-                    style={{
-                      padding: 15,
-                      borderRadius: 20,
-                      backgroundColor: cardBg,
-                      borderWidth: req.urgency === 'urgent' ? 1.5 : 1,
-                      borderColor: req.urgency === 'urgent' ? '#EF4444' : borderCol,
-                      gap: 10,
-                      shadowColor: '#000',
-                      shadowOffset: { width: 0, height: 3 },
-                      shadowOpacity: isDark ? 0.28 : 0.05,
-                      shadowRadius: 8,
-                      elevation: 2,
-                    }}>
-                    {/* Card Header */}
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexWrap: 'wrap' }}>
-                        <View
-                          style={{
-                            paddingHorizontal: 8,
-                            paddingVertical: 3,
-                            borderRadius: 8,
-                            backgroundColor: subSurface,
-                          }}>
-                          <Text style={{ fontSize: 11.5, fontWeight: '900', color: textPrimary }}>
-                            #{req.requestCode}
-                          </Text>
-                        </View>
-                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0284C7' }}>
-                          #{req.issueCode}
-                        </Text>
-                        {req.urgency === 'urgent' && (
+                    onPress={() => openRequestDetail(req)}>
+                    <SpatialGlassCard
+                      isDark={isDark}
+                      highlighted={req.status === 'pending_approval'}
+                      accentOverride={req.urgency === 'urgent' ? '#EF4444' : undefined}
+                      innerStyle={{ padding: 15, gap: 11 }}>
+                      {/* Card Header */}
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexWrap: 'wrap' }}>
                           <View
                             style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 3,
-                              paddingHorizontal: 6,
-                              paddingVertical: 2.5,
-                              borderRadius: 999,
-                              backgroundColor: '#FEE2E2',
+                              paddingHorizontal: 8,
+                              paddingVertical: 3.5,
+                              borderRadius: 9,
+                              backgroundColor: spatial.surfaceMuted,
+                              borderWidth: 1,
+                              borderColor: spatial.borderHairline,
                             }}>
-                            <Flame size={10} color="#DC2626" />
-                            <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#DC2626' }}>URGENT</Text>
+                            <Text
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: '900',
+                                color: spatial.textPrimary,
+                                fontVariant: ['tabular-nums'],
+                              }}>
+                              #{req.requestCode}
+                            </Text>
                           </View>
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.accentCyan }}>
+                            #{req.issueCode}
+                          </Text>
+                          {req.urgency === 'urgent' && (
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 3,
+                                paddingHorizontal: 7,
+                                paddingVertical: 3,
+                                borderRadius: 999,
+                                backgroundColor: spatial.dangerSoftBg,
+                              }}>
+                              <Flame size={10} color={spatial.danger} />
+                              <Text style={{ fontSize: 9.5, fontWeight: '900', color: spatial.danger }}>
+                                URGENT
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        <FuturisticBeaconBadge
+                          label={getResourceRequestStatusLabel(req.status)}
+                          tone={statusTone}
+                        />
+                      </View>
+
+                      {/* Title & Officer */}
+                      <View style={{ gap: 4 }}>
+                        <Text style={{ fontSize: 15, fontWeight: '800', color: spatial.textPrimary }} numberOfLines={2}>
+                          {req.issueTitle}
+                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                            <UserCheck size={12} color={spatial.textMuted} />
+                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: spatial.textSecondary }}>
+                              {req.fieldOfficerName}
+                            </Text>
+                          </View>
+                          {req.createdAt && (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                              <Clock size={11} color={spatial.textMuted} />
+                              <Text style={{ fontSize: 11, color: spatial.textMuted }}>
+                                {formatResourceTimestamp(req.createdAt)}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                      </View>
+
+                      {/* Compact Pipeline Stepper */}
+                      <ResourceLifecycleStepper request={req} isDark={isDark} compact />
+
+                      {/* Frosted Line Item Chips */}
+                      <View style={{ gap: 5 }}>
+                        {previewItems.map((item: any) => {
+                          const visual = getResourceTypeVisual(item.resourceType, isDark);
+                          const TypeIcon = visual.Icon;
+                          const itemShort =
+                            item.liveAvailableQuantity !== null &&
+                            item.liveAvailableQuantity < item.requestedQuantity;
+                          return (
+                            <View
+                              key={item.itemId}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 8,
+                                paddingHorizontal: 10,
+                                paddingVertical: 8,
+                                borderRadius: 12,
+                                backgroundColor: spatial.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: spatial.borderHairline,
+                              }}>
+                              <TypeIcon size={14} color={visual.color} />
+                              <Text
+                                style={{ flex: 1, fontSize: 12, fontWeight: '700', color: spatial.textPrimary }}
+                                numberOfLines={1}>
+                                {item.resourceName}
+                              </Text>
+                              {item.isCustomRequest && (
+                                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#A78BFA' }}>
+                                  CUSTOM
+                                </Text>
+                              )}
+                              {itemShort && (
+                                <Text style={{ fontSize: 9.5, fontWeight: '900', color: spatial.warning }}>
+                                  LOW ({item.liveAvailableQuantity})
+                                </Text>
+                              )}
+                              <Text
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: '900',
+                                  color: spatial.accentBright,
+                                  fontVariant: ['tabular-nums'],
+                                }}>
+                                {item.requestedQuantity} {getUnitLabel(item.unit)}
+                              </Text>
+                            </View>
+                          );
+                        })}
+                        {items.length > 3 && (
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
+                            +{items.length - 3} more item(s)
+                          </Text>
                         )}
                       </View>
+
+                      {/* Footer Bar */}
                       <View
                         style={{
-                          paddingHorizontal: 9,
-                          paddingVertical: 4,
-                          borderRadius: 999,
-                          backgroundColor: statusTone.bg,
-                          borderWidth: 1,
-                          borderColor: statusTone.border,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          paddingTop: 8,
+                          borderTopWidth: 1,
+                          borderTopColor: spatial.borderHairline,
                         }}>
-                        <Text style={{ fontSize: 10, fontWeight: '800', color: statusTone.text }}>
-                          {getResourceRequestStatusLabel(req.status)}
-                        </Text>
-                      </View>
-                    </View>
-
-                    {/* Issue + Officer Meta */}
-                    <View style={{ gap: 4 }}>
-                      <Text style={{ fontSize: 14.5, fontWeight: '800', color: textPrimary }} numberOfLines={2}>
-                        {req.issueTitle}
-                      </Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <UserCheck size={12} color={textMuted} />
-                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: textMuted }}>
-                            {req.fieldOfficerName}
-                          </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                          {hasReturnPending ? (
+                            <>
+                              <RotateCcw size={13} color={spatial.accentCyan} />
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
+                                Return confirmation pending
+                              </Text>
+                            </>
+                          ) : hasShortfall ? (
+                            <>
+                              <AlertTriangle size={13} color={spatial.warning} />
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.warning }}>
+                                Depot stock shortfall detected
+                              </Text>
+                            </>
+                          ) : (
+                            <Text style={{ fontSize: 11, color: spatial.textMuted }} numberOfLines={1}>
+                              {req.justification}
+                            </Text>
+                          )}
                         </View>
-                        {req.createdAt && (
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                            <Clock size={11} color={textMuted} />
-                            <Text style={{ fontSize: 11, color: textMuted }}>
-                              {formatResourceTimestamp(req.createdAt)}
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                    </View>
-
-                    {/* Compact Pipeline Stepper */}
-                    <ResourceLifecycleStepper request={req} isDark={isDark} compact />
-
-                    {/* Line Item Preview Chips */}
-                    <View style={{ gap: 5 }}>
-                      {previewItems.map((item: any) => {
-                        const visual = getResourceTypeVisual(item.resourceType, isDark);
-                        const TypeIcon = visual.Icon;
-                        const itemShort =
-                          item.liveAvailableQuantity !== null &&
-                          item.liveAvailableQuantity < item.requestedQuantity;
-                        return (
-                          <View
-                            key={item.itemId}
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 8,
-                              paddingHorizontal: 10,
-                              paddingVertical: 7,
-                              borderRadius: 11,
-                              backgroundColor: subSurface,
-                            }}>
-                            <TypeIcon size={14} color={visual.color} />
-                            <Text
-                              style={{ flex: 1, fontSize: 12, fontWeight: '700', color: textPrimary }}
-                              numberOfLines={1}>
-                              {item.resourceName}
-                            </Text>
-                            {item.isCustomRequest && (
-                              <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#7C3AED' }}>
-                                CUSTOM
-                              </Text>
-                            )}
-                            {itemShort && (
-                              <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#D97706' }}>
-                                LOW ({item.liveAvailableQuantity})
-                              </Text>
-                            )}
-                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0D9488' }}>
-                              {item.requestedQuantity} {getUnitLabel(item.unit)}
-                            </Text>
-                          </View>
-                        );
-                      })}
-                      {items.length > 3 && (
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: textMuted }}>
-                          +{items.length - 3} more item(s)
-                        </Text>
-                      )}
-                    </View>
-
-                    {/* Contextual Alert & CTA Footer */}
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        paddingTop: 4,
-                        borderTopWidth: 1,
-                        borderTopColor: borderCol,
-                      }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                        {hasReturnPending ? (
-                          <>
-                            <RotateCcw size={13} color="#0284C7" />
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#0284C7' }}>
-                              Return confirmation pending
-                            </Text>
-                          </>
-                        ) : hasShortfall ? (
-                          <>
-                            <AlertTriangle size={13} color="#D97706" />
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#D97706' }}>
-                              Depot stock shortfall detected
-                            </Text>
-                          </>
-                        ) : (
-                          <Text style={{ fontSize: 11, color: textMuted }} numberOfLines={1}>
-                            {req.justification}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+                          <Text style={{ fontSize: 12, fontWeight: '900', color: spatial.accentBright }}>
+                            {ctaText}
                           </Text>
-                        )}
+                          <ChevronRight size={15} color={spatial.accentBright} />
+                        </View>
                       </View>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-                        <Text style={{ fontSize: 12, fontWeight: '900', color: '#0D9488' }}>
-                          {ctaText}
-                        </Text>
-                        <ChevronRight size={15} color="#0D9488" />
-                      </View>
-                    </View>
+                    </SpatialGlassCard>
                   </TouchableOpacity>
                 );
               })
@@ -1066,7 +1138,7 @@ export default function UnitOfficerResourceCentreScreen() {
         )}
       </ScrollView>
 
-      {/* Focused Detail & Action Modal */}
+      {/* Spatial Request Detail & Command Sheet */}
       <Modal
         visible={Boolean(selectedReq)}
         animationType="slide"
@@ -1078,56 +1150,60 @@ export default function UnitOfficerResourceCentreScreen() {
               alignItems: 'center',
               justifyContent: 'space-between',
               paddingHorizontal: 16,
-              paddingVertical: 12,
-              backgroundColor: cardBg,
+              paddingVertical: 13,
+              backgroundColor: spatial.surfaceOpaque,
               borderBottomWidth: 1,
-              borderBottomColor: borderCol,
+              borderBottomColor: spatial.borderHairline,
             }}>
             <View style={{ flex: 1, gap: 2 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                <Text style={{ fontSize: 16.5, fontWeight: '900', color: textPrimary }}>
+                <Text style={{ fontSize: 17, fontWeight: '900', color: spatial.textPrimary }}>
                   #{selectedReq?.requestCode}
                 </Text>
                 {selectedReq?.urgency === 'urgent' && (
-                  <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: '#FEE2E2' }}>
-                    <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#DC2626' }}>URGENT</Text>
+                  <View
+                    style={{
+                      paddingHorizontal: 7,
+                      paddingVertical: 2.5,
+                      borderRadius: 999,
+                      backgroundColor: spatial.dangerSoftBg,
+                    }}>
+                    <Text style={{ fontSize: 9.5, fontWeight: '900', color: spatial.danger }}>URGENT</Text>
                   </View>
                 )}
               </View>
-              <Text style={{ fontSize: 11.5, color: textMuted }} numberOfLines={1}>
+              <Text style={{ fontSize: 11.5, color: spatial.textMuted }} numberOfLines={1}>
                 #{selectedReq?.issueCode} · Field Officer: {selectedReq?.fieldOfficerName}
               </Text>
             </View>
             <TouchableOpacity
               onPress={() => setSelectedReqId(null)}
-              style={{ padding: 8, borderRadius: 11, backgroundColor: subSurface }}>
-              <X size={19} color={textPrimary} />
+              style={{
+                padding: 9,
+                borderRadius: 12,
+                backgroundColor: spatial.surfaceMuted,
+                borderWidth: 1,
+                borderColor: spatial.borderHairline,
+              }}>
+              <X size={19} color={spatial.textPrimary} />
             </TouchableOpacity>
           </View>
 
           {selectedReq && (
             <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 38 }}>
               {/* Full Lifecycle Stepper + Issue Summary */}
-              <View
-                style={{
-                  padding: 15,
-                  borderRadius: 18,
-                  backgroundColor: cardBg,
-                  borderWidth: 1,
-                  borderColor: borderCol,
-                  gap: 11,
-                }}>
+              <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 16, gap: 12 }}>
                 <ResourceLifecycleStepper request={selectedReq} isDark={isDark} />
 
                 <View style={{ gap: 4 }}>
-                  <Text style={{ fontSize: 14.5, fontWeight: '800', color: textPrimary }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: spatial.textPrimary }}>
                     {selectedReq.issueTitle}
                   </Text>
-                  <Text style={{ fontSize: 12, color: textMuted }}>
+                  <Text style={{ fontSize: 12.5, color: spatial.textSecondary }}>
                     Justification: {selectedReq.justification}
                   </Text>
                   {selectedReq.urgencyJustification && (
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#DC2626' }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: spatial.danger }}>
                       Urgency Note: {selectedReq.urgencyJustification}
                     </Text>
                   )}
@@ -1136,24 +1212,24 @@ export default function UnitOfficerResourceCentreScreen() {
                 {selectedReq.clarificationPrompt && (
                   <View
                     style={{
-                      padding: 10,
-                      borderRadius: 11,
-                      backgroundColor: subSurface,
+                      padding: 11,
+                      borderRadius: 12,
+                      backgroundColor: spatial.surfaceMuted,
                       borderWidth: 1,
-                      borderColor: borderCol,
+                      borderColor: spatial.borderHairline,
                       gap: 4,
                     }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                      <MessageSquare size={12} color="#0284C7" />
-                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#0284C7' }}>
+                      <MessageSquare size={12} color={spatial.accentCyan} />
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
                         Clarification Thread
                       </Text>
                     </View>
-                    <Text style={{ fontSize: 12, color: textPrimary }}>
+                    <Text style={{ fontSize: 12, color: spatial.textPrimary }}>
                       UO Question: {selectedReq.clarificationPrompt}
                     </Text>
                     {selectedReq.clarificationResponse && (
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#0D9488' }}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.accentBright }}>
                         FO Reply: {selectedReq.clarificationResponse}
                       </Text>
                     )}
@@ -1172,18 +1248,20 @@ export default function UnitOfficerResourceCentreScreen() {
                     alignItems: 'center',
                     gap: 6,
                     paddingHorizontal: 12,
-                    paddingVertical: 7,
-                    borderRadius: 10,
-                    backgroundColor: subSurface,
+                    paddingVertical: 7.5,
+                    borderRadius: 11,
+                    backgroundColor: spatial.accentCyanSoftBg,
+                    borderWidth: 1,
+                    borderColor: isDark ? 'rgba(34,211,238,0.28)' : 'rgba(8,145,178,0.2)',
                   }}>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#0284C7' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.accentCyan }}>
                     Inspect Associated Issue
                   </Text>
-                  <ExternalLink size={13} color="#0284C7" />
+                  <ExternalLink size={13} color={spatial.accentCyan} />
                 </TouchableOpacity>
-              </View>
+              </SpatialGlassCard>
 
-              {/* Line Items with Stock Bar, Stepper Qty & Alternative Picker */}
+              {/* Line Items with Steppers & Alternative Selector */}
               {(selectedReq.items ?? []).map((item: any) => {
                 const visual = getResourceTypeVisual(item.resourceType, isDark);
                 const TypeIcon = visual.Icon;
@@ -1210,64 +1288,71 @@ export default function UnitOfficerResourceCentreScreen() {
                   : null;
 
                 return (
-                  <View
+                  <SpatialGlassCard
                     key={item.itemId}
-                    style={{
-                      padding: 14,
-                      borderRadius: 18,
-                      backgroundColor: cardBg,
-                      borderWidth: 1,
-                      borderColor: stockShortfall ? '#F59E0B' : borderCol,
-                      gap: 10,
-                    }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+                    isDark={isDark}
+                    accentOverride={stockShortfall ? spatial.warning : undefined}
+                    innerStyle={{ padding: 15, gap: 11 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                       <View
                         style={{
-                          width: 36,
-                          height: 36,
-                          borderRadius: 11,
+                          width: 38,
+                          height: 38,
+                          borderRadius: 12,
                           backgroundColor: visual.bg,
+                          borderWidth: 1,
+                          borderColor: visual.border,
                           alignItems: 'center',
                           justifyContent: 'center',
                         }}>
-                        <TypeIcon size={17} color={visual.color} />
+                        <TypeIcon size={18} color={visual.color} />
                       </View>
                       <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 14, fontWeight: '800', color: textPrimary }}>
+                        <Text style={{ fontSize: 14.5, fontWeight: '800', color: spatial.textPrimary }}>
                           {item.resourceName}
                         </Text>
-                        <Text style={{ fontSize: 11, color: textMuted }}>
+                        <Text style={{ fontSize: 11, color: spatial.textMuted }}>
                           {getResourceTypeLabel(item.resourceType)}
                           {item.checklistItemTitle ? ` · Task: ${item.checklistItemTitle}` : ''}
                         </Text>
                       </View>
                       <View
                         style={{
-                          paddingHorizontal: 8,
-                          paddingVertical: 4,
-                          borderRadius: 8,
-                          backgroundColor: subSurface,
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 10,
+                          backgroundColor: spatial.accentSoftBg,
                         }}>
-                        <Text style={{ fontSize: 12, fontWeight: '900', color: '#0D9488' }}>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '900',
+                            color: spatial.accentBright,
+                            fontVariant: ['tabular-nums'],
+                          }}>
                           Req {item.requestedQuantity} {getUnitLabel(item.unit)}
                         </Text>
                       </View>
                     </View>
 
-                    {/* Stock Comparison Row */}
                     <View
                       style={{
                         flexDirection: 'row',
                         flexWrap: 'wrap',
                         gap: 8,
-                        padding: 9,
-                        borderRadius: 11,
-                        backgroundColor: subSurface,
+                        padding: 10,
+                        borderRadius: 12,
+                        backgroundColor: spatial.surfaceMuted,
                       }}>
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: stockShortfall ? '#D97706' : '#0D9488' }}>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '800',
+                          color: stockShortfall ? spatial.warning : spatial.accentBright,
+                        }}>
                         Live Avail: {item.liveAvailableQuantity ?? 'Custom'}
                       </Text>
-                      <Text style={{ fontSize: 11, color: textMuted }}>
+                      <Text style={{ fontSize: 11, color: spatial.textSecondary }}>
                         · Appr: {item.approvedQuantity} · Res: {item.reservedQuantity} · Iss:{' '}
                         {item.issuedQuantity} · Ret: {item.returnedQuantity}
                       </Text>
@@ -1279,11 +1364,11 @@ export default function UnitOfficerResourceCentreScreen() {
                           flexDirection: 'row',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          padding: 9,
-                          borderRadius: 10,
-                          backgroundColor: isDark ? 'rgba(2,132,199,0.16)' : '#E0F2FE',
+                          padding: 10,
+                          borderRadius: 11,
+                          backgroundColor: spatial.accentCyanSoftBg,
                         }}>
-                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#0284C7', flex: 1 }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.accentCyan, flex: 1 }}>
                           Alternative: {selectedAltInv.resourceName} ({selectedAltInv.availableQuantity}{' '}
                           {getUnitLabel(selectedAltInv.unit)} avail)
                         </Text>
@@ -1295,29 +1380,31 @@ export default function UnitOfficerResourceCentreScreen() {
                               return next;
                             })
                           }>
-                          <X size={14} color="#0284C7" />
+                          <X size={14} color={spatial.accentCyan} />
                         </TouchableOpacity>
                       </View>
                     )}
 
                     {isReviewable && (
-                      <View style={{ gap: 8 }}>
+                      <View style={{ gap: 9 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: textMuted }}>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.textSecondary }}>
                             Approve Qty:
                           </Text>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                             <TouchableOpacity
                               onPress={() => adjustItemApprovedQty(item.itemId, -1)}
                               style={{
-                                width: 32,
-                                height: 32,
-                                borderRadius: 9,
-                                backgroundColor: subSurface,
+                                width: 34,
+                                height: 34,
+                                borderRadius: 10,
+                                backgroundColor: spatial.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: spatial.borderHairline,
                                 alignItems: 'center',
                                 justifyContent: 'center',
                               }}>
-                              <Minus size={14} color={textPrimary} />
+                              <Minus size={14} color={spatial.textPrimary} />
                             </TouchableOpacity>
                             <TextInput
                               value={itemApprovedQty[item.itemId] ?? ''}
@@ -1326,11 +1413,11 @@ export default function UnitOfficerResourceCentreScreen() {
                               }
                               keyboardType="number-pad"
                               style={{
-                                width: 56,
-                                paddingVertical: 6,
-                                borderRadius: 9,
-                                backgroundColor: subSurface,
-                                color: textPrimary,
+                                width: 58,
+                                paddingVertical: 7,
+                                borderRadius: 10,
+                                backgroundColor: spatial.surfaceMuted,
+                                color: spatial.textPrimary,
                                 textAlign: 'center',
                                 fontWeight: '900',
                               }}
@@ -1338,14 +1425,16 @@ export default function UnitOfficerResourceCentreScreen() {
                             <TouchableOpacity
                               onPress={() => adjustItemApprovedQty(item.itemId, 1)}
                               style={{
-                                width: 32,
-                                height: 32,
-                                borderRadius: 9,
-                                backgroundColor: subSurface,
+                                width: 34,
+                                height: 34,
+                                borderRadius: 10,
+                                backgroundColor: spatial.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: spatial.borderHairline,
                                 alignItems: 'center',
                                 justifyContent: 'center',
                               }}>
-                              <Plus size={14} color={textPrimary} />
+                              <Plus size={14} color={spatial.textPrimary} />
                             </TouchableOpacity>
                             {typeof item.liveAvailableQuantity === 'number' && (
                               <TouchableOpacity
@@ -1358,12 +1447,12 @@ export default function UnitOfficerResourceCentreScreen() {
                                   }))
                                 }
                                 style={{
-                                  paddingHorizontal: 9,
-                                  paddingVertical: 7,
-                                  borderRadius: 9,
-                                  backgroundColor: isDark ? 'rgba(13,148,136,0.2)' : '#CCFBF1',
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 8,
+                                  borderRadius: 10,
+                                  backgroundColor: spatial.accentSoftBg,
                                 }}>
-                                <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#0D9488' }}>
+                                <Text style={{ fontSize: 10.5, fontWeight: '800', color: spatial.accentBright }}>
                                   Max Avail
                                 </Text>
                               </TouchableOpacity>
@@ -1380,11 +1469,11 @@ export default function UnitOfficerResourceCentreScreen() {
                               gap: 4,
                               paddingHorizontal: 10,
                               paddingVertical: 7,
-                              borderRadius: 9,
-                              backgroundColor: subSurface,
+                              borderRadius: 10,
+                              backgroundColor: spatial.surfaceMuted,
                             }}>
-                            <RefreshCw size={12} color="#0284C7" />
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#0284C7' }}>
+                            <RefreshCw size={12} color={spatial.accentCyan} />
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
                               {altOpen ? 'Hide Alternatives' : 'Suggest Alternative'}
                             </Text>
                           </TouchableOpacity>
@@ -1398,11 +1487,11 @@ export default function UnitOfficerResourceCentreScreen() {
                                 gap: 4,
                                 paddingHorizontal: 10,
                                 paddingVertical: 7,
-                                borderRadius: 9,
-                                backgroundColor: isDark ? 'rgba(245,158,11,0.2)' : '#FEF3C7',
+                                borderRadius: 10,
+                                backgroundColor: spatial.warningSoftBg,
                               }}>
-                              <AlertTriangle size={12} color="#B45309" />
-                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>
+                              <AlertTriangle size={12} color={spatial.warning} />
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.warning }}>
                                 Escalate Shortage
                               </Text>
                             </TouchableOpacity>
@@ -1414,10 +1503,10 @@ export default function UnitOfficerResourceCentreScreen() {
                             style={{
                               padding: 10,
                               borderRadius: 12,
-                              backgroundColor: subSurface,
+                              backgroundColor: spatial.surfaceMuted,
                               gap: 6,
                             }}>
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: textMuted }}>
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.textMuted }}>
                               Select Available City Stock Replacement:
                             </Text>
                             {(cityInventory ?? [])
@@ -1440,16 +1529,16 @@ export default function UnitOfficerResourceCentreScreen() {
                                   style={{
                                     flexDirection: 'row',
                                     justifyContent: 'space-between',
-                                    padding: 8,
-                                    borderRadius: 9,
-                                    backgroundColor: cardBg,
+                                    padding: 9,
+                                    borderRadius: 10,
+                                    backgroundColor: spatial.surfaceOpaque,
                                     borderWidth: 1,
-                                    borderColor: borderCol,
+                                    borderColor: spatial.borderHairline,
                                   }}>
-                                  <Text style={{ fontSize: 12, fontWeight: '700', color: textPrimary }}>
+                                  <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.textPrimary }}>
                                     {cand.resourceName} ({cand.resourceCode})
                                   </Text>
-                                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0D9488' }}>
+                                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.accentBright }}>
                                     {cand.availableQuantity} {getUnitLabel(cand.unit)}
                                   </Text>
                                 </TouchableOpacity>
@@ -1474,44 +1563,40 @@ export default function UnitOfficerResourceCentreScreen() {
                           setRetNotes('');
                           setReturnItemCtx({ req: selectedReq, item });
                         }}
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 6,
-                          paddingVertical: 9.5,
-                          borderRadius: 11,
-                          backgroundColor: '#0284C7',
-                        }}>
-                        <RotateCcw size={14} color="#FFFFFF" />
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#FFFFFF' }}>
-                          Confirm Return (
-                          {item.pendingReturnQuantity > 0
-                            ? `${item.pendingReturnQuantity} FO submitted`
-                            : `${unconfirmedReturnCap} ${getUnitLabel(item.unit)} out`}
-                          )
-                        </Text>
+                        style={{ borderRadius: 12, overflow: 'hidden' }}>
+                        <LinearGradient
+                          colors={['#0284C7', '#0D9488']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                            paddingVertical: 10,
+                          }}>
+                          <RotateCcw size={14} color="#FFFFFF" />
+                          <Text style={{ fontSize: 12, fontWeight: '900', color: '#FFFFFF' }}>
+                            Confirm Return (
+                            {item.pendingReturnQuantity > 0
+                              ? `${item.pendingReturnQuantity} FO submitted`
+                              : `${unconfirmedReturnCap} ${getUnitLabel(item.unit)} out`}
+                            )
+                          </Text>
+                        </LinearGradient>
                       </TouchableOpacity>
                     )}
-                  </View>
+                  </SpatialGlassCard>
                 );
               })}
 
               {/* Action Command Deck */}
               {!['rejected', 'cancelled', 'completed'].includes(selectedReq.status) && (
-                <View
-                  style={{
-                    padding: 15,
-                    borderRadius: 18,
-                    backgroundColor: cardBg,
-                    borderWidth: 1,
-                    borderColor: borderCol,
-                    gap: 11,
-                  }}>
+                <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 15, gap: 11 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Sparkles size={15} color="#0D9488" />
-                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: textPrimary }}>
-                      Unit Officer Action Controls
+                    <Sparkles size={15} color={spatial.accentCyan} />
+                    <Text style={{ fontSize: 14, fontWeight: '900', color: spatial.textPrimary }}>
+                      Command Action Controls
                     </Text>
                   </View>
 
@@ -1519,18 +1604,18 @@ export default function UnitOfficerResourceCentreScreen() {
                     value={decisionNote}
                     onChangeText={setDecisionNote}
                     placeholder="Decision reason, clarification question, or issuance note..."
-                    placeholderTextColor={textMuted}
+                    placeholderTextColor={spatial.textMuted}
                     style={{
                       padding: 11,
-                      borderRadius: 11,
-                      backgroundColor: subSurface,
-                      color: textPrimary,
+                      borderRadius: 12,
+                      backgroundColor: spatial.surfaceMuted,
+                      color: spatial.textPrimary,
                       fontSize: 12.5,
                     }}
                   />
 
                   <View style={{ gap: 6 }}>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: textMuted }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
                       Collection Depot / Yard:
                     </Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
@@ -1539,17 +1624,17 @@ export default function UnitOfficerResourceCentreScreen() {
                           key={depot}
                           onPress={() => setCollectionLocation(depot)}
                           style={{
-                            paddingHorizontal: 9,
-                            paddingVertical: 5,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5.5,
                             borderRadius: 9,
                             backgroundColor:
-                              collectionLocation === depot ? '#0D9488' : subSurface,
+                              collectionLocation === depot ? '#0891B2' : spatial.surfaceMuted,
                           }}>
                           <Text
                             style={{
                               fontSize: 10.5,
-                              fontWeight: '700',
-                              color: collectionLocation === depot ? '#FFFFFF' : textMuted,
+                              fontWeight: '800',
+                              color: collectionLocation === depot ? '#FFFFFF' : spatial.textSecondary,
                             }}>
                             {depot}
                           </Text>
@@ -1560,12 +1645,12 @@ export default function UnitOfficerResourceCentreScreen() {
                       value={collectionLocation}
                       onChangeText={setCollectionLocation}
                       placeholder="Custom depot or pickup location..."
-                      placeholderTextColor={textMuted}
+                      placeholderTextColor={spatial.textMuted}
                       style={{
                         padding: 11,
-                        borderRadius: 11,
-                        backgroundColor: subSurface,
-                        color: textPrimary,
+                        borderRadius: 12,
+                        backgroundColor: spatial.surfaceMuted,
+                        color: spatial.textPrimary,
                         fontSize: 12.5,
                       }}
                     />
@@ -1578,17 +1663,16 @@ export default function UnitOfficerResourceCentreScreen() {
                       <TouchableOpacity
                         disabled={isMutating}
                         onPress={() => void handleReviewAction('approve_all')}
-                        style={{
-                          flex: 1,
-                          minWidth: '46%',
-                          paddingVertical: 11.5,
-                          borderRadius: 12,
-                          backgroundColor: '#0D9488',
-                          alignItems: 'center',
-                        }}>
-                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#FFFFFF' }}>
-                          Approve All
-                        </Text>
+                        style={{ flex: 1, minWidth: '46%', borderRadius: 13, overflow: 'hidden' }}>
+                        <LinearGradient
+                          colors={['#0D9488', '#10B981']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={{ paddingVertical: 12, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                            Approve All
+                          </Text>
+                        </LinearGradient>
                       </TouchableOpacity>
                       <TouchableOpacity
                         disabled={isMutating}
@@ -1597,17 +1681,16 @@ export default function UnitOfficerResourceCentreScreen() {
                             anyAltChosen ? 'suggest_alternative' : 'partial_approve'
                           )
                         }
-                        style={{
-                          flex: 1,
-                          minWidth: '46%',
-                          paddingVertical: 11.5,
-                          borderRadius: 12,
-                          backgroundColor: '#0284C7',
-                          alignItems: 'center',
-                        }}>
-                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#FFFFFF' }}>
-                          {anyAltChosen ? 'Approve Alternative' : 'Apply Partial Qty'}
-                        </Text>
+                        style={{ flex: 1, minWidth: '46%', borderRadius: 13, overflow: 'hidden' }}>
+                        <LinearGradient
+                          colors={['#0284C7', '#0891B2']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={{ paddingVertical: 12, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                            {anyAltChosen ? 'Approve Alternative' : 'Apply Partial Qty'}
+                          </Text>
+                        </LinearGradient>
                       </TouchableOpacity>
                       <TouchableOpacity
                         disabled={isMutating}
@@ -1615,12 +1698,14 @@ export default function UnitOfficerResourceCentreScreen() {
                         style={{
                           flex: 1,
                           minWidth: '46%',
-                          paddingVertical: 10.5,
-                          borderRadius: 12,
-                          backgroundColor: subSurface,
+                          paddingVertical: 11,
+                          borderRadius: 13,
+                          backgroundColor: spatial.surfaceMuted,
+                          borderWidth: 1,
+                          borderColor: spatial.borderHairline,
                           alignItems: 'center',
                         }}>
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: textPrimary }}>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.textPrimary }}>
                           Ask Clarification
                         </Text>
                       </TouchableOpacity>
@@ -1630,12 +1715,14 @@ export default function UnitOfficerResourceCentreScreen() {
                         style={{
                           flex: 1,
                           minWidth: '46%',
-                          paddingVertical: 10.5,
-                          borderRadius: 12,
-                          backgroundColor: isDark ? 'rgba(239,68,68,0.2)' : '#FEF2F2',
+                          paddingVertical: 11,
+                          borderRadius: 13,
+                          backgroundColor: spatial.dangerSoftBg,
+                          borderWidth: 1,
+                          borderColor: isDark ? 'rgba(248,113,113,0.35)' : '#FECACA',
                           alignItems: 'center',
                         }}>
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#DC2626' }}>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.danger }}>
                           Reject
                         </Text>
                       </TouchableOpacity>
@@ -1649,60 +1736,52 @@ export default function UnitOfficerResourceCentreScreen() {
                       <TouchableOpacity
                         disabled={isMutating}
                         onPress={() => void handleReserve()}
-                        style={{
-                          flex: 1,
-                          paddingVertical: 11.5,
-                          borderRadius: 12,
-                          backgroundColor: '#7C3AED',
-                          alignItems: 'center',
-                        }}>
-                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#FFFFFF' }}>
-                          Reserve Stock
-                        </Text>
+                        style={{ flex: 1, borderRadius: 13, overflow: 'hidden' }}>
+                        <LinearGradient
+                          colors={['#7C3AED', '#6D28D9']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={{ paddingVertical: 12, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                            Reserve Stock
+                          </Text>
+                        </LinearGradient>
                       </TouchableOpacity>
                       <TouchableOpacity
                         disabled={isMutating}
                         onPress={() => void handleIssue()}
-                        style={{
-                          flex: 1,
-                          paddingVertical: 11.5,
-                          borderRadius: 12,
-                          backgroundColor: '#059669',
-                          alignItems: 'center',
-                        }}>
-                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#FFFFFF' }}>
-                          Issue Reserved
-                        </Text>
+                        style={{ flex: 1, borderRadius: 13, overflow: 'hidden' }}>
+                        <LinearGradient
+                          colors={['#059669', '#0D9488']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={{ paddingVertical: 12, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                            Issue Reserved
+                          </Text>
+                        </LinearGradient>
                       </TouchableOpacity>
                     </View>
                   )}
-                </View>
+                </SpatialGlassCard>
               )}
 
-              {/* Audit & History Timeline */}
+              {/* Operational Audit Timeline */}
               {Array.isArray(selectedReq.history) && selectedReq.history.length > 0 && (
-                <View
-                  style={{
-                    padding: 14,
-                    borderRadius: 18,
-                    backgroundColor: cardBg,
-                    borderWidth: 1,
-                    borderColor: borderCol,
-                    gap: 8,
-                  }}>
+                <SpatialGlassCard isDark={isDark} innerStyle={{ padding: 15, gap: 9 }}>
                   <TouchableOpacity
                     onPress={() => setShowHistory((h) => !h)}
                     style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <History size={15} color="#0D9488" />
-                      <Text style={{ fontSize: 13, fontWeight: '800', color: textPrimary }}>
+                      <History size={15} color={spatial.accentCyan} />
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: spatial.textPrimary }}>
                         Operational History ({selectedReq.history.length})
                       </Text>
                     </View>
                     {showHistory ? (
-                      <ChevronUp size={16} color={textMuted} />
+                      <ChevronUp size={16} color={spatial.textMuted} />
                     ) : (
-                      <ChevronDown size={16} color={textMuted} />
+                      <ChevronDown size={16} color={spatial.textMuted} />
                     )}
                   </TouchableOpacity>
 
@@ -1713,50 +1792,63 @@ export default function UnitOfficerResourceCentreScreen() {
                         style={{
                           paddingLeft: 10,
                           borderLeftWidth: 2,
-                          borderLeftColor: '#0D9488',
+                          borderLeftColor: spatial.accentCyan,
                           gap: 2,
                         }}>
-                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: textPrimary }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.textPrimary }}>
                           {String(h.action || '').replace(/_/g, ' ').toUpperCase()} · {h.actorName}
                         </Text>
-                        {h.note && <Text style={{ fontSize: 11, color: textMuted }}>{h.note}</Text>}
-                        <Text style={{ fontSize: 10, color: textMuted }}>
+                        {h.note && <Text style={{ fontSize: 11, color: spatial.textSecondary }}>{h.note}</Text>}
+                        <Text style={{ fontSize: 10, color: spatial.textMuted }}>
                           {formatResourceTimestamp(h.timestamp)}
                         </Text>
                       </View>
                     ))}
-                </View>
+                </SpatialGlassCard>
               )}
             </ScrollView>
           )}
 
-          {/* Confirm Return Nested Modal */}
+          {/* Confirm Return Spatial Modal */}
           <Modal
             visible={Boolean(returnItemCtx)}
             transparent
             animationType="fade"
             onRequestClose={() => setReturnItemCtx(null)}>
-            <View style={{ flex: 1, backgroundColor: 'rgba(2,6,23,0.68)', justifyContent: 'center', padding: 20 }}>
-              <View style={{ backgroundColor: cardBg, borderRadius: 22, padding: 18, gap: 12 }}>
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: spatial.backdropScrim,
+                justifyContent: 'center',
+                padding: 20,
+              }}>
+              {Platform.OS === 'ios' && (
+                <BlurView
+                  intensity={25}
+                  tint={isDark ? 'dark' : 'light'}
+                  style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                />
+              )}
+              <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 18, gap: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                    <CheckCircle2 size={18} color="#0D9488" />
-                    <Text style={{ fontSize: 15.5, fontWeight: '900', color: textPrimary }}>
+                    <CheckCircle2 size={18} color={spatial.accentBright} />
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: spatial.textPrimary }}>
                       Confirm Resource Return
                     </Text>
                   </View>
                   <TouchableOpacity onPress={() => setReturnItemCtx(null)}>
-                    <X size={18} color={textMuted} />
+                    <X size={18} color={spatial.textMuted} />
                   </TouchableOpacity>
                 </View>
 
-                <Text style={{ fontSize: 13, color: '#0D9488', fontWeight: '800' }}>
+                <Text style={{ fontSize: 13, color: spatial.accentCyan, fontWeight: '800' }}>
                   {returnItemCtx?.item.resourceName}
                 </Text>
 
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   <View style={{ flex: 1, gap: 4 }}>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: textMuted }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
                       Good Returned
                     </Text>
                     <TextInput
@@ -1765,16 +1857,16 @@ export default function UnitOfficerResourceCentreScreen() {
                       keyboardType="number-pad"
                       style={{
                         padding: 10,
-                        borderRadius: 10,
-                        backgroundColor: subSurface,
-                        color: textPrimary,
+                        borderRadius: 11,
+                        backgroundColor: spatial.surfaceMuted,
+                        color: spatial.textPrimary,
                         fontWeight: '900',
                         textAlign: 'center',
                       }}
                     />
                   </View>
                   <View style={{ flex: 1, gap: 4 }}>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: textMuted }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
                       Damaged / Lost
                     </Text>
                     <TextInput
@@ -1783,9 +1875,9 @@ export default function UnitOfficerResourceCentreScreen() {
                       keyboardType="number-pad"
                       style={{
                         padding: 10,
-                        borderRadius: 10,
-                        backgroundColor: subSurface,
-                        color: textPrimary,
+                        borderRadius: 11,
+                        backgroundColor: spatial.surfaceMuted,
+                        color: spatial.textPrimary,
                         fontWeight: '900',
                         textAlign: 'center',
                       }}
@@ -1794,7 +1886,7 @@ export default function UnitOfficerResourceCentreScreen() {
                 </View>
 
                 <View style={{ gap: 5 }}>
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: textMuted }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
                     Condition on Return:
                   </Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -1803,16 +1895,16 @@ export default function UnitOfficerResourceCentreScreen() {
                         key={cond.key}
                         onPress={() => setRetCondition(cond.key)}
                         style={{
-                          paddingHorizontal: 9,
-                          paddingVertical: 5,
-                          borderRadius: 8,
-                          backgroundColor: retCondition === cond.key ? '#0D9488' : subSurface,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5.5,
+                          borderRadius: 9,
+                          backgroundColor: retCondition === cond.key ? '#0891B2' : spatial.surfaceMuted,
                         }}>
                         <Text
                           style={{
                             fontSize: 10.5,
                             fontWeight: '800',
-                            color: retCondition === cond.key ? '#FFFFFF' : textMuted,
+                            color: retCondition === cond.key ? '#FFFFFF' : spatial.textSecondary,
                           }}>
                           {cond.label}
                         </Text>
@@ -1825,12 +1917,12 @@ export default function UnitOfficerResourceCentreScreen() {
                   value={retNotes}
                   onChangeText={setRetNotes}
                   placeholder="Condition / discrepancy remarks..."
-                  placeholderTextColor={textMuted}
+                  placeholderTextColor={spatial.textMuted}
                   style={{
-                    padding: 10,
-                    borderRadius: 10,
-                    backgroundColor: subSurface,
-                    color: textPrimary,
+                    padding: 11,
+                    borderRadius: 11,
+                    backgroundColor: spatial.surfaceMuted,
+                    color: spatial.textPrimary,
                   }}
                 />
                 <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -1839,11 +1931,13 @@ export default function UnitOfficerResourceCentreScreen() {
                     style={{
                       flex: 1,
                       paddingVertical: 11,
-                      borderRadius: 11,
-                      backgroundColor: subSurface,
+                      borderRadius: 12,
+                      backgroundColor: spatial.surfaceMuted,
                       alignItems: 'center',
                     }}>
-                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: textPrimary }}>Cancel</Text>
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: spatial.textPrimary }}>
+                      Cancel
+                    </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     disabled={isMutating}
@@ -1867,19 +1961,19 @@ export default function UnitOfficerResourceCentreScreen() {
                           Alert.alert('Return Error', err?.message || 'Unable to confirm return.')
                         );
                     }}
-                    style={{
-                      flex: 1,
-                      paddingVertical: 11,
-                      borderRadius: 11,
-                      backgroundColor: '#0D9488',
-                      alignItems: 'center',
-                    }}>
-                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#FFFFFF' }}>
-                      Confirm Return
-                    </Text>
+                    style={{ flex: 1, borderRadius: 12, overflow: 'hidden' }}>
+                    <LinearGradient
+                      colors={['#0891B2', '#10B981']}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 0 }}
+                      style={{ paddingVertical: 11, alignItems: 'center' }}>
+                      <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                        Confirm Return
+                      </Text>
+                    </LinearGradient>
                   </TouchableOpacity>
                 </View>
-              </View>
+              </SpatialGlassCard>
             </View>
           </Modal>
         </SafeAreaView>

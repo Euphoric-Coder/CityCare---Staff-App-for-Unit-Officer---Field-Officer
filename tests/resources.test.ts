@@ -1096,4 +1096,38 @@ test('Section 29 Custom Requests Linking & Rework Cycle Separation', async () =>
   });
   assert.equal(cycle2View.requests.length, 1);
   assert.equal(cycle2View.requests[0]._id, rwReq.requestId);
+
+  // Unlinked custom / advisory-recommended items approved without inventoryId can be reserved & issued cleanly
+  const unlinkedReq = await handlerOf(resources.createResourceRequest)(foCtx, {
+    userId: 'user_fo',
+    issueId: 'issue_1',
+    items: [
+      {
+        isCustomRequest: true,
+        resourceName: 'Portable Diesel Floodlight',
+        resourceType: 'reusable_equipment',
+        resourceCategory: 'electrical',
+        unit: 'sets',
+        requestedQuantity: 1,
+      },
+    ],
+    justification: 'Night emergency illumination equipment',
+  });
+  await handlerOf(resources.reviewResourceRequest)(uoCtx, {
+    userId: 'user_uo',
+    requestId: unlinkedReq.requestId,
+    decision: 'approve_all',
+  });
+  const resCustom = await handlerOf(resources.reserveResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId: unlinkedReq.requestId,
+  });
+  assert.equal(resCustom.reservedTotal, 1);
+  const issCustom = await handlerOf(resources.issueResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId: unlinkedReq.requestId,
+    collectionLocation: 'Central Municipal Depot',
+  });
+  assert.equal(issCustom.issuedTotal, 1);
+  assert.equal((await db.get(unlinkedReq.requestId)).status, 'issued');
 });

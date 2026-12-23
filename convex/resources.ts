@@ -3088,6 +3088,9 @@ export const reviewResourceRequest = mutation({
           if (!altInv || normalizeCityKey(altInv.city) !== normalizeCityKey(req.city)) {
             throw new ConvexError('Alternative inventory item must belong to the same city.');
           }
+          if (!linkedInv) {
+            linkedInv = altInv;
+          }
         }
 
         const approvedQty =
@@ -3258,10 +3261,15 @@ export const reserveResources = mutation({
 
     const updatedItems = await Promise.all(
       (req.items ?? []).map(async (item: any) => {
-        const unreservedApproved = Math.max(0, (item.approvedQuantity ?? 0) - (item.reservedQuantity ?? 0) - (item.issuedQuantity ?? 0));
-        if (unreservedApproved <= 0 || !item.inventoryId) return item;
+        const unreservedApproved = Math.max(
+          0,
+          (item.approvedQuantity ?? 0) - (item.reservedQuantity ?? 0) - (item.issuedQuantity ?? 0)
+        );
+        if (unreservedApproved <= 0) return item;
 
-        const requestedToReserve = args.itemReservations ? Math.round(reqMap.get(item.itemId) ?? 0) : unreservedApproved;
+        const requestedToReserve = args.itemReservations
+          ? Math.round(reqMap.get(item.itemId) ?? 0)
+          : unreservedApproved;
         if (requestedToReserve <= 0) return item;
         if (requestedToReserve > unreservedApproved) {
           throw new ConvexError(
@@ -3269,7 +3277,21 @@ export const reserveResources = mutation({
           );
         }
 
-        const inv: any = await ctx.db.get(item.inventoryId as Id<'resourceInventory'>);
+        const effectiveInvId = (item.inventoryId ?? item.alternativeInventoryId) as
+          | Id<'resourceInventory'>
+          | undefined;
+
+        if (!effectiveInvId) {
+          // Custom / external / unlinked approved item (e.g. non-catalogue hire or AI custom item):
+          // Reserve on the request line item directly so UO can issue without deadlocking.
+          reservedTotal += requestedToReserve;
+          return {
+            ...item,
+            reservedQuantity: (item.reservedQuantity ?? 0) + requestedToReserve,
+          };
+        }
+
+        const inv: any = await ctx.db.get(effectiveInvId);
         if (!inv || inv.isArchived) {
           throw new ConvexError(`Inventory record for ${item.resourceName} is unavailable.`);
         }
@@ -3361,6 +3383,9 @@ export const reserveResources = mutation({
         reservedTotal += requestedToReserve;
         return {
           ...item,
+          inventoryId: effectiveInvId,
+          catalogueId: inv.catalogueId ?? item.catalogueId,
+          resourceCode: inv.resourceCode ?? item.resourceCode,
           reservedQuantity: (item.reservedQuantity ?? 0) + requestedToReserve,
         };
       })

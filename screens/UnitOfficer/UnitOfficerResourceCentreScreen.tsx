@@ -1731,38 +1731,88 @@ export default function UnitOfficerResourceCentreScreen() {
 
                   {['approved', 'partially_approved', 'awaiting_availability', 'partially_issued'].includes(
                     selectedReq.status
-                  ) && (
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <TouchableOpacity
-                        disabled={isMutating}
-                        onPress={() => void handleReserve()}
-                        style={{ flex: 1, borderRadius: 13, overflow: 'hidden' }}>
-                        <LinearGradient
-                          colors={['#7C3AED', '#6D28D9']}
-                          start={{ x: 0, y: 0 }}
-                          end={{ x: 1, y: 0 }}
-                          style={{ paddingVertical: 12, alignItems: 'center' }}>
-                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                            Reserve Stock
-                          </Text>
-                        </LinearGradient>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        disabled={isMutating}
-                        onPress={() => void handleIssue()}
-                        style={{ flex: 1, borderRadius: 13, overflow: 'hidden' }}>
-                        <LinearGradient
-                          colors={['#059669', '#0D9488']}
-                          start={{ x: 0, y: 0 }}
-                          end={{ x: 1, y: 0 }}
-                          style={{ paddingVertical: 12, alignItems: 'center' }}>
-                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                            Issue Reserved
-                          </Text>
-                        </LinearGradient>
-                      </TouchableOpacity>
-                    </View>
-                  )}
+                  ) && (() => {
+                    const unreservedApprovedTotal = (selectedReq.items ?? []).reduce(
+                      (sum: number, it: any) =>
+                        sum +
+                        Math.max(
+                          0,
+                          (it.approvedQuantity ?? 0) -
+                            (it.reservedQuantity ?? 0) -
+                            (it.issuedQuantity ?? 0)
+                        ),
+                      0
+                    );
+                    const reservedReadyTotal = (selectedReq.items ?? []).reduce(
+                      (sum: number, it: any) =>
+                        sum +
+                        Math.min(
+                          Math.max(0, it.reservedQuantity ?? 0),
+                          Math.max(0, (it.approvedQuantity ?? 0) - (it.issuedQuantity ?? 0))
+                        ),
+                      0
+                    );
+                    const canReserve = unreservedApprovedTotal > 0;
+                    const canIssue = reservedReadyTotal > 0;
+
+                    return (
+                      <View style={{ gap: 7 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textSecondary }}>
+                          {canReserve && !canIssue
+                            ? `Step 1: Reserve ${unreservedApprovedTotal} approved unit(s) before issuing.`
+                            : canIssue && !canReserve
+                              ? `Step 2: ${reservedReadyTotal} reserved unit(s) ready to issue at depot.`
+                              : canReserve && canIssue
+                                ? `${unreservedApprovedTotal} unreserved · ${reservedReadyTotal} reserved ready to issue.`
+                                : 'All approved items have been reserved or issued.'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <TouchableOpacity
+                            disabled={!canReserve || isMutating}
+                            onPress={() => void handleReserve()}
+                            style={{
+                              flex: 1,
+                              borderRadius: 13,
+                              overflow: 'hidden',
+                              opacity: !canReserve || isMutating ? 0.45 : 1,
+                            }}>
+                            <LinearGradient
+                              colors={['#7C3AED', '#6D28D9']}
+                              start={{ x: 0, y: 0 }}
+                              end={{ x: 1, y: 0 }}
+                              style={{ paddingVertical: 12, alignItems: 'center' }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                {canReserve
+                                  ? `Reserve (${unreservedApprovedTotal})`
+                                  : canIssue
+                                    ? 'Reserved ✓'
+                                    : 'No Unreserved'}
+                              </Text>
+                            </LinearGradient>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={!canIssue || isMutating}
+                            onPress={() => void handleIssue()}
+                            style={{
+                              flex: 1,
+                              borderRadius: 13,
+                              overflow: 'hidden',
+                              opacity: !canIssue || isMutating ? 0.45 : 1,
+                            }}>
+                            <LinearGradient
+                              colors={['#059669', '#0D9488']}
+                              start={{ x: 0, y: 0 }}
+                              end={{ x: 1, y: 0 }}
+                              style={{ paddingVertical: 12, alignItems: 'center' }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                {canIssue ? `Issue Reserved (${reservedReadyTotal})` : 'Reserve First'}
+                              </Text>
+                            </LinearGradient>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    );
+                  })()}
                 </SpatialGlassCard>
               )}
 

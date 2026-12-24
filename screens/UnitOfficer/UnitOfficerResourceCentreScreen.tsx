@@ -39,6 +39,7 @@ import {
   Sparkles,
   UserCheck,
   X,
+  XCircle,
 } from 'lucide-react-native';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
@@ -58,6 +59,7 @@ import {
   ResourceLifecycleStepper,
   SpatialGlassCard,
   StockHealthBar,
+  formatQuantityWithUnit,
   formatResourceTimestamp,
   getAvailabilityTone,
   getRequestStatusTone,
@@ -130,6 +132,7 @@ export default function UnitOfficerResourceCentreScreen() {
   const [altPickerItemId, setAltPickerItemId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [decisionNote, setDecisionNote] = useState('');
+  const [reviewValidationError, setReviewValidationError] = useState<string | null>(null);
   const [collectionLocation, setCollectionLocation] = useState('Central Municipal Depot');
   const [escalateReason, setEscalateReason] = useState('');
 
@@ -242,6 +245,7 @@ export default function UnitOfficerResourceCentreScreen() {
     setAltPickerItemId(null);
     setShowHistory(false);
     setDecisionNote('');
+    setReviewValidationError(null);
     setEscalateReason('');
     if (req.collectionLocation) setCollectionLocation(req.collectionLocation);
     setSelectedReqId(String(req._id));
@@ -265,37 +269,79 @@ export default function UnitOfficerResourceCentreScreen() {
       | 'suggest_alternative'
   ) => {
     if (!userId || !selectedReq || isMutating) return;
+    const trimmedNote = decisionNote.trim();
+
+    if (decision === 'request_clarification' && trimmedNote.length < 5) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setReviewValidationError(
+        'Enter your clarification question for the Field Officer (at least 5 characters) in Officer Note above.'
+      );
+      return;
+    }
+
+    if (decision === 'reject' && trimmedNote.length < 5) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setReviewValidationError(
+        'Enter a clear rejection reason (at least 5 characters) in Officer Note above before rejecting.'
+      );
+      return;
+    }
+
+    const itemDecisions = (selectedReq.items ?? []).map((item: any) => {
+      const appr = Math.max(
+        0,
+        Math.min(
+          item.requestedQuantity,
+          Math.round(Number(itemApprovedQty[item.itemId] ?? item.requestedQuantity))
+        )
+      );
+      return {
+        itemId: item.itemId,
+        approvedQuantity: appr,
+        awaitingQuantity: Math.max(0, item.requestedQuantity - appr),
+        alternativeInventoryId: itemAltInvId[item.itemId]
+          ? (itemAltInvId[item.itemId] as Id<'resourceInventory'>)
+          : undefined,
+        decisionReason: trimmedNote || undefined,
+      };
+    });
+
+    const hasReducedQty = itemDecisions.some((d: any) => d.awaitingQuantity > 0);
+    if (decision === 'partial_approve') {
+      if (!hasReducedQty) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        setReviewValidationError(
+          'Reduce Approve Qty below Requested on at least one item to apply a Partial Approval, or tap Approve All.'
+        );
+        return;
+      }
+      if (trimmedNote.length < 5) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        setReviewValidationError(
+          'Enter a brief reason (min 5 characters) explaining the partial quantity reduction.'
+        );
+        return;
+      }
+    }
+
+    setReviewValidationError(null);
     setIsMutating(true);
     try {
-      const itemDecisions = (selectedReq.items ?? []).map((item: any) => {
-        const appr = Math.max(
-          0,
-          Math.round(Number(itemApprovedQty[item.itemId] ?? item.requestedQuantity))
-        );
-        return {
-          itemId: item.itemId,
-          approvedQuantity: appr,
-          awaitingQuantity: Math.max(0, item.requestedQuantity - appr),
-          alternativeInventoryId: itemAltInvId[item.itemId]
-            ? (itemAltInvId[item.itemId] as Id<'resourceInventory'>)
-            : undefined,
-          decisionReason: decisionNote.trim() || undefined,
-        };
-      });
-
       await reviewRequest({
         userId,
         requestId: selectedReq._id,
         decision,
         itemDecisions,
-        notes: decisionNote.trim() || undefined,
-        reason: decisionNote.trim() || undefined,
+        notes: trimmedNote || undefined,
+        reason: trimmedNote || undefined,
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setDecisionNote('');
       setAltPickerItemId(null);
     } catch (err: any) {
-      Alert.alert('Review Error', err?.message || 'Unable to submit review decision.');
+      const msg = err?.data || err?.message || 'Unable to submit review decision.';
+      setReviewValidationError(String(msg));
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     } finally {
       setIsMutating(false);
     }
@@ -1190,7 +1236,12 @@ export default function UnitOfficerResourceCentreScreen() {
           </View>
 
           {selectedReq && (
-            <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 38 }}>
+            <ScrollView
+              contentContainerStyle={{
+                padding: 16,
+                gap: 14,
+                paddingBottom: Math.max(42, insets.bottom + 24),
+              }}>
               {/* Full Lifecycle Stepper + Issue Summary */}
               <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 16, gap: 12 }}>
                 <ResourceLifecycleStepper request={selectedReq} isDark={isDark} />
@@ -1330,32 +1381,62 @@ export default function UnitOfficerResourceCentreScreen() {
                             color: spatial.accentBright,
                             fontVariant: ['tabular-nums'],
                           }}>
-                          Req {item.requestedQuantity} {getUnitLabel(item.unit)}
+                          Req {formatQuantityWithUnit(item.requestedQuantity, getUnitLabel(item.unit))}
                         </Text>
                       </View>
                     </View>
 
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        flexWrap: 'wrap',
-                        gap: 8,
-                        padding: 10,
-                        borderRadius: 12,
-                        backgroundColor: spatial.surfaceMuted,
-                      }}>
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          fontWeight: '800',
-                          color: stockShortfall ? spatial.warning : spatial.accentBright,
-                        }}>
-                        Live Avail: {item.liveAvailableQuantity ?? 'Custom'}
-                      </Text>
-                      <Text style={{ fontSize: 11, color: spatial.textSecondary }}>
-                        · Appr: {item.approvedQuantity} · Res: {item.reservedQuantity} · Iss:{' '}
-                        {item.issuedQuantity} · Ret: {item.returnedQuantity}
-                      </Text>
+                    {/* 4-Pill Telemetry Strip */}
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {[
+                        {
+                          label: 'Depot Avail',
+                          val:
+                            item.liveAvailableQuantity !== null
+                              ? `${item.liveAvailableQuantity}`
+                              : 'Custom',
+                          color:
+                            item.liveAvailableQuantity === null
+                              ? '#A78BFA'
+                              : stockShortfall
+                                ? spatial.warning
+                                : spatial.accentBright,
+                        },
+                        { label: 'Approved', val: `${item.approvedQuantity}`, color: spatial.textPrimary },
+                        { label: 'Reserved', val: `${item.reservedQuantity}`, color: '#8B5CF6' },
+                        {
+                          label: 'Issued',
+                          val: `${item.issuedQuantity}${item.returnedQuantity ? ` (${item.returnedQuantity} ret)` : ''}`,
+                          color: spatial.accentCyan,
+                        },
+                      ].map((cell) => (
+                        <View
+                          key={cell.label}
+                          style={{
+                            flex: 1,
+                            paddingVertical: 7,
+                            paddingHorizontal: 6,
+                            borderRadius: 10,
+                            backgroundColor: spatial.surfaceMuted,
+                            borderWidth: 1,
+                            borderColor: spatial.borderHairline,
+                            alignItems: 'center',
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '900',
+                              color: cell.color,
+                              fontVariant: ['tabular-nums'],
+                            }}
+                            numberOfLines={1}>
+                            {cell.val}
+                          </Text>
+                          <Text style={{ fontSize: 9.5, fontWeight: '700', color: spatial.textMuted }}>
+                            {cell.label}
+                          </Text>
+                        </View>
+                      ))}
                     </View>
 
                     {selectedAltInv && (
@@ -1474,7 +1555,11 @@ export default function UnitOfficerResourceCentreScreen() {
                             }}>
                             <RefreshCw size={12} color={spatial.accentCyan} />
                             <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
-                              {altOpen ? 'Hide Alternatives' : 'Suggest Alternative'}
+                              {altOpen
+                                ? 'Hide Stock Picker'
+                                : !item.inventoryId
+                                  ? 'Link City Stock'
+                                  : 'Suggest Alternative'}
                             </Text>
                           </TouchableOpacity>
 
@@ -1591,230 +1676,332 @@ export default function UnitOfficerResourceCentreScreen() {
               })}
 
               {/* Action Command Deck */}
-              {!['rejected', 'cancelled', 'completed'].includes(selectedReq.status) && (
-                <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 15, gap: 11 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Sparkles size={15} color={spatial.accentCyan} />
-                    <Text style={{ fontSize: 14, fontWeight: '900', color: spatial.textPrimary }}>
-                      Command Action Controls
-                    </Text>
-                  </View>
+              {!['rejected', 'cancelled', 'completed'].includes(selectedReq.status) && (() => {
+                const isReviewStage = [
+                  'pending_approval',
+                  'partially_approved',
+                  'awaiting_availability',
+                ].includes(selectedReq.status);
+                const isFulfillStage = [
+                  'approved',
+                  'partially_approved',
+                  'awaiting_availability',
+                  'partially_issued',
+                ].includes(selectedReq.status);
+                const hasPartialEdit = (selectedReq.items ?? []).some((it: any) => {
+                  const appr = Math.max(
+                    0,
+                    Math.round(Number(itemApprovedQty[it.itemId] ?? it.requestedQuantity))
+                  );
+                  return appr < (it.requestedQuantity ?? 0);
+                });
+                const noteLen = decisionNote.trim().length;
 
-                  <TextInput
-                    value={decisionNote}
-                    onChangeText={setDecisionNote}
-                    placeholder="Decision reason, clarification question, or issuance note..."
-                    placeholderTextColor={spatial.textMuted}
-                    style={{
-                      padding: 11,
-                      borderRadius: 12,
-                      backgroundColor: spatial.surfaceMuted,
-                      color: spatial.textPrimary,
-                      fontSize: 12.5,
-                    }}
-                  />
-
-                  <View style={{ gap: 6 }}>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
-                      Collection Depot / Yard:
-                    </Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                      {DEPOT_PRESETS.map((depot) => (
-                        <TouchableOpacity
-                          key={depot}
-                          onPress={() => setCollectionLocation(depot)}
+                return (
+                  <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 15, gap: 12 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Sparkles size={15} color={spatial.accentCyan} />
+                        <Text style={{ fontSize: 14.5, fontWeight: '900', color: spatial.textPrimary }}>
+                          Command Action Controls
+                        </Text>
+                      </View>
+                      {isReviewStage && (
+                        <Text
                           style={{
-                            paddingHorizontal: 10,
-                            paddingVertical: 5.5,
-                            borderRadius: 9,
-                            backgroundColor:
-                              collectionLocation === depot ? '#0891B2' : spatial.surfaceMuted,
+                            fontSize: 10,
+                            fontWeight: '800',
+                            color: noteLen >= 5 ? spatial.accentBright : spatial.textMuted,
                           }}>
-                          <Text
-                            style={{
-                              fontSize: 10.5,
-                              fontWeight: '800',
-                              color: collectionLocation === depot ? '#FFFFFF' : spatial.textSecondary,
-                            }}>
-                            {depot}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
-                    <TextInput
-                      value={collectionLocation}
-                      onChangeText={setCollectionLocation}
-                      placeholder="Custom depot or pickup location..."
-                      placeholderTextColor={spatial.textMuted}
-                      style={{
-                        padding: 11,
-                        borderRadius: 12,
-                        backgroundColor: spatial.surfaceMuted,
-                        color: spatial.textPrimary,
-                        fontSize: 12.5,
-                      }}
-                    />
-                  </View>
+                          {noteLen}/5+ chars
+                        </Text>
+                      )}
+                    </View>
 
-                  {['pending_approval', 'partially_approved', 'awaiting_availability'].includes(
-                    selectedReq.status
-                  ) && (
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                      <TouchableOpacity
-                        disabled={isMutating}
-                        onPress={() => void handleReviewAction('approve_all')}
-                        style={{ flex: 1, minWidth: '46%', borderRadius: 13, overflow: 'hidden' }}>
-                        <LinearGradient
-                          colors={['#0D9488', '#10B981']}
-                          start={{ x: 0, y: 0 }}
-                          end={{ x: 1, y: 0 }}
-                          style={{ paddingVertical: 12, alignItems: 'center' }}>
-                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                            Approve All
-                          </Text>
-                        </LinearGradient>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        disabled={isMutating}
-                        onPress={() =>
-                          void handleReviewAction(
-                            anyAltChosen ? 'suggest_alternative' : 'partial_approve'
-                          )
-                        }
-                        style={{ flex: 1, minWidth: '46%', borderRadius: 13, overflow: 'hidden' }}>
-                        <LinearGradient
-                          colors={['#0284C7', '#0891B2']}
-                          start={{ x: 0, y: 0 }}
-                          end={{ x: 1, y: 0 }}
-                          style={{ paddingVertical: 12, alignItems: 'center' }}>
-                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                            {anyAltChosen ? 'Approve Alternative' : 'Apply Partial Qty'}
-                          </Text>
-                        </LinearGradient>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        disabled={isMutating}
-                        onPress={() => void handleReviewAction('request_clarification')}
+                    <View style={{ gap: 5 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textSecondary }}>
+                        Officer Note / Reason / Clarification Question
+                      </Text>
+                      <TextInput
+                        value={decisionNote}
+                        onChangeText={(val) => {
+                          setDecisionNote(val);
+                          if (reviewValidationError) setReviewValidationError(null);
+                        }}
+                        multiline
+                        placeholder="Write approval note, clarification question (5+ chars), or rejection reason..."
+                        placeholderTextColor={spatial.textMuted}
                         style={{
-                          flex: 1,
-                          minWidth: '46%',
-                          paddingVertical: 11,
-                          borderRadius: 13,
+                          minHeight: 68,
+                          padding: 11,
+                          borderRadius: 12,
                           backgroundColor: spatial.surfaceMuted,
                           borderWidth: 1,
-                          borderColor: spatial.borderHairline,
-                          alignItems: 'center',
-                        }}>
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.textPrimary }}>
-                          Ask Clarification
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        disabled={isMutating}
-                        onPress={() => void handleReviewAction('reject')}
+                          borderColor: reviewValidationError
+                            ? spatial.danger
+                            : spatial.borderHairline,
+                          color: spatial.textPrimary,
+                          fontSize: 12.5,
+                          textAlignVertical: 'top',
+                        }}
+                      />
+                    </View>
+
+                    {reviewValidationError && (
+                      <View
                         style={{
-                          flex: 1,
-                          minWidth: '46%',
-                          paddingVertical: 11,
-                          borderRadius: 13,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: 10,
+                          borderRadius: 11,
                           backgroundColor: spatial.dangerSoftBg,
                           borderWidth: 1,
-                          borderColor: isDark ? 'rgba(248,113,113,0.35)' : '#FECACA',
-                          alignItems: 'center',
+                          borderColor: isDark ? 'rgba(248,113,113,0.4)' : '#FECACA',
                         }}>
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.danger }}>
-                          Reject
+                        <AlertTriangle size={14} color={spatial.danger} />
+                        <Text style={{ flex: 1, fontSize: 11.5, fontWeight: '700', color: spatial.danger }}>
+                          {reviewValidationError}
                         </Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
+                      </View>
+                    )}
 
-                  {['approved', 'partially_approved', 'awaiting_availability', 'partially_issued'].includes(
-                    selectedReq.status
-                  ) && (() => {
-                    const unreservedApprovedTotal = (selectedReq.items ?? []).reduce(
-                      (sum: number, it: any) =>
-                        sum +
-                        Math.max(
-                          0,
-                          (it.approvedQuantity ?? 0) -
-                            (it.reservedQuantity ?? 0) -
-                            (it.issuedQuantity ?? 0)
-                        ),
-                      0
-                    );
-                    const reservedReadyTotal = (selectedReq.items ?? []).reduce(
-                      (sum: number, it: any) =>
-                        sum +
-                        Math.min(
-                          Math.max(0, it.reservedQuantity ?? 0),
-                          Math.max(0, (it.approvedQuantity ?? 0) - (it.issuedQuantity ?? 0))
-                        ),
-                      0
-                    );
-                    const canReserve = unreservedApprovedTotal > 0;
-                    const canIssue = reservedReadyTotal > 0;
-
-                    return (
-                      <View style={{ gap: 7 }}>
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textSecondary }}>
-                          {canReserve && !canIssue
-                            ? `Step 1: Reserve ${unreservedApprovedTotal} approved unit(s) before issuing.`
-                            : canIssue && !canReserve
-                              ? `Step 2: ${reservedReadyTotal} reserved unit(s) ready to issue at depot.`
-                              : canReserve && canIssue
-                                ? `${unreservedApprovedTotal} unreserved · ${reservedReadyTotal} reserved ready to issue.`
-                                : 'All approved items have been reserved or issued.'}
-                        </Text>
+                    {isReviewStage && (
+                      <View style={{ gap: 8 }}>
                         <View style={{ flexDirection: 'row', gap: 8 }}>
                           <TouchableOpacity
-                            disabled={!canReserve || isMutating}
-                            onPress={() => void handleReserve()}
-                            style={{
-                              flex: 1,
-                              borderRadius: 13,
-                              overflow: 'hidden',
-                              opacity: !canReserve || isMutating ? 0.45 : 1,
-                            }}>
+                            disabled={isMutating}
+                            onPress={() => void handleReviewAction('approve_all')}
+                            style={{ flex: 1, borderRadius: 13, overflow: 'hidden' }}>
                             <LinearGradient
-                              colors={['#7C3AED', '#6D28D9']}
+                              colors={['#0D9488', '#10B981']}
                               start={{ x: 0, y: 0 }}
                               end={{ x: 1, y: 0 }}
-                              style={{ paddingVertical: 12, alignItems: 'center' }}>
+                              style={{
+                                paddingVertical: 12,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 5,
+                              }}>
+                              <CheckCircle2 size={14} color="#FFFFFF" />
                               <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                                {canReserve
-                                  ? `Reserve (${unreservedApprovedTotal})`
-                                  : canIssue
-                                    ? 'Reserved ✓'
-                                    : 'No Unreserved'}
+                                Approve All
                               </Text>
                             </LinearGradient>
                           </TouchableOpacity>
                           <TouchableOpacity
-                            disabled={!canIssue || isMutating}
-                            onPress={() => void handleIssue()}
+                            disabled={isMutating || (!hasPartialEdit && !anyAltChosen)}
+                            onPress={() =>
+                              void handleReviewAction(
+                                anyAltChosen ? 'suggest_alternative' : 'partial_approve'
+                              )
+                            }
                             style={{
                               flex: 1,
                               borderRadius: 13,
                               overflow: 'hidden',
-                              opacity: !canIssue || isMutating ? 0.45 : 1,
+                              opacity: isMutating || (!hasPartialEdit && !anyAltChosen) ? 0.5 : 1,
                             }}>
                             <LinearGradient
-                              colors={['#059669', '#0D9488']}
+                              colors={['#0284C7', '#0891B2']}
                               start={{ x: 0, y: 0 }}
                               end={{ x: 1, y: 0 }}
                               style={{ paddingVertical: 12, alignItems: 'center' }}>
                               <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                                {canIssue ? `Issue Reserved (${reservedReadyTotal})` : 'Reserve First'}
+                                {anyAltChosen ? 'Approve Link/Alt' : 'Partial Approve'}
                               </Text>
                             </LinearGradient>
                           </TouchableOpacity>
                         </View>
+
+                        {!hasPartialEdit && !anyAltChosen && (
+                          <Text style={{ fontSize: 10.5, color: spatial.textMuted }}>
+                            Tip: Lower any item&apos;s Approve Qty above below Requested to authorize partial stock while remaining units await replenishment.
+                          </Text>
+                        )}
+
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <TouchableOpacity
+                            disabled={isMutating}
+                            onPress={() => void handleReviewAction('request_clarification')}
+                            style={{
+                              flex: 1,
+                              paddingVertical: 11,
+                              borderRadius: 13,
+                              backgroundColor: spatial.accentCyanSoftBg,
+                              borderWidth: 1,
+                              borderColor: isDark ? 'rgba(34,211,238,0.34)' : 'rgba(8,145,178,0.22)',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 5,
+                            }}>
+                            <MessageSquare size={13} color={spatial.accentCyan} />
+                            <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.accentCyan }}>
+                              Ask Clarification
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={isMutating}
+                            onPress={() => void handleReviewAction('reject')}
+                            style={{
+                              flex: 1,
+                              paddingVertical: 11,
+                              borderRadius: 13,
+                              backgroundColor: spatial.dangerSoftBg,
+                              borderWidth: 1,
+                              borderColor: isDark ? 'rgba(248,113,113,0.35)' : '#FECACA',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 5,
+                            }}>
+                            <XCircle size={13} color={spatial.danger} />
+                            <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.danger }}>
+                              Reject
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
                       </View>
-                    );
-                  })()}
-                </SpatialGlassCard>
-              )}
+                    )}
+
+                    {isFulfillStage && (
+                      <View style={{ gap: 10, paddingTop: 4, borderTopWidth: isReviewStage ? 1 : 0, borderTopColor: spatial.borderHairline }}>
+                        <View style={{ gap: 6 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
+                            Collection Depot / Yard:
+                          </Text>
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                            {DEPOT_PRESETS.map((depot) => (
+                              <TouchableOpacity
+                                key={depot}
+                                onPress={() => setCollectionLocation(depot)}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 5.5,
+                                  borderRadius: 9,
+                                  backgroundColor:
+                                    collectionLocation === depot ? '#0891B2' : spatial.surfaceMuted,
+                                }}>
+                                <Text
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: '800',
+                                    color:
+                                      collectionLocation === depot
+                                        ? '#FFFFFF'
+                                        : spatial.textSecondary,
+                                  }}>
+                                  {depot}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </ScrollView>
+                          <TextInput
+                            value={collectionLocation}
+                            onChangeText={setCollectionLocation}
+                            placeholder="Custom depot or pickup location..."
+                            placeholderTextColor={spatial.textMuted}
+                            style={{
+                              padding: 11,
+                              borderRadius: 12,
+                              backgroundColor: spatial.surfaceMuted,
+                              color: spatial.textPrimary,
+                              fontSize: 12.5,
+                            }}
+                          />
+                        </View>
+
+                        {(() => {
+                          const unreservedApprovedTotal = (selectedReq.items ?? []).reduce(
+                            (sum: number, it: any) =>
+                              sum +
+                              Math.max(
+                                0,
+                                (it.approvedQuantity ?? 0) -
+                                  (it.reservedQuantity ?? 0) -
+                                  (it.issuedQuantity ?? 0)
+                              ),
+                            0
+                          );
+                          const reservedReadyTotal = (selectedReq.items ?? []).reduce(
+                            (sum: number, it: any) =>
+                              sum +
+                              Math.min(
+                                Math.max(0, it.reservedQuantity ?? 0),
+                                Math.max(0, (it.approvedQuantity ?? 0) - (it.issuedQuantity ?? 0))
+                              ),
+                            0
+                          );
+                          const canReserve = unreservedApprovedTotal > 0;
+                          const canIssue = reservedReadyTotal > 0;
+
+                          return (
+                            <View style={{ gap: 7 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textSecondary }}>
+                                {canReserve && !canIssue
+                                  ? `Step 1: Reserve ${unreservedApprovedTotal} approved unit(s) before issuing.`
+                                  : canIssue && !canReserve
+                                    ? `Step 2: ${reservedReadyTotal} reserved unit(s) ready to issue at depot.`
+                                    : canReserve && canIssue
+                                      ? `${unreservedApprovedTotal} unreserved · ${reservedReadyTotal} reserved ready to issue.`
+                                      : 'All approved items have been reserved or issued.'}
+                              </Text>
+                              <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <TouchableOpacity
+                                  disabled={!canReserve || isMutating}
+                                  onPress={() => void handleReserve()}
+                                  style={{
+                                    flex: 1,
+                                    borderRadius: 13,
+                                    overflow: 'hidden',
+                                    opacity: !canReserve || isMutating ? 0.45 : 1,
+                                  }}>
+                                  <LinearGradient
+                                    colors={['#7C3AED', '#6D28D9']}
+                                    start={{ x: 0, y: 0 }}
+                                    end={{ x: 1, y: 0 }}
+                                    style={{ paddingVertical: 12, alignItems: 'center' }}>
+                                    <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                      {canReserve
+                                        ? `Reserve (${unreservedApprovedTotal})`
+                                        : canIssue
+                                          ? 'Reserved ✓'
+                                          : 'No Unreserved'}
+                                    </Text>
+                                  </LinearGradient>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  disabled={!canIssue || isMutating}
+                                  onPress={() => void handleIssue()}
+                                  style={{
+                                    flex: 1,
+                                    borderRadius: 13,
+                                    overflow: 'hidden',
+                                    opacity: !canIssue || isMutating ? 0.45 : 1,
+                                  }}>
+                                  <LinearGradient
+                                    colors={['#059669', '#0D9488']}
+                                    start={{ x: 0, y: 0 }}
+                                    end={{ x: 1, y: 0 }}
+                                    style={{ paddingVertical: 12, alignItems: 'center' }}>
+                                    <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                      {canIssue
+                                        ? `Issue Reserved (${reservedReadyTotal})`
+                                        : 'Reserve First'}
+                                    </Text>
+                                  </LinearGradient>
+                                </TouchableOpacity>
+                              </View>
+                            </View>
+                          );
+                        })()}
+                      </View>
+                    )}
+                  </SpatialGlassCard>
+                );
+              })()}
 
               {/* Operational Audit Timeline */}
               {Array.isArray(selectedReq.history) && selectedReq.history.length > 0 && (

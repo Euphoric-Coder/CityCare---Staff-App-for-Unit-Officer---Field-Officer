@@ -570,3 +570,34 @@ export function formatResourceTimestamp(ms?: number): string {
     return '';
   }
 }
+
+const SINGULAR_UNIT_MAP: Record<string, string> = {
+  pieces: 'piece',
+  pcs: 'pc',
+  kilograms: 'kilogram',
+  kg: 'kg',
+  litres: 'litre',
+  l: 'L',
+  metres: 'metre',
+  m: 'm',
+  sets: 'set',
+  bags: 'bag',
+  workers: 'worker',
+  vehicles: 'vehicle',
+  hours: 'hour',
+  hrs: 'hr',
+  units: 'unit',
+};
+
+export function formatQuantityWithUnit(quantity: number, unitLabel: string): string {
+  const num = Number.isFinite(quantity) ? quantity : 0;
+  const trimmed = String(unitLabel || 'units').trim();
+  if (Math.abs(num) === 1) {
+    const singular = SINGULAR_UNIT_MAP[trimmed.toLowerCase()];
+    if (singular) return `${num} ${singular}`;
+    if (trimmed.endsWith('s') && trimmed.length > 2) {
+      return `${num} ${trimmed.slice(0, -1)}`;
+    }
+  }
+  return `${num} ${trimmed}`;
+}

@@ -727,6 +727,7 @@ export default function SiteVisitHistorySection({
 const styles = StyleSheet.create({
   card: {
     marginHorizontal: 16,
+    marginTop: 25,
     marginBottom: 16,
     borderRadius: 20,
     borderWidth: 1,

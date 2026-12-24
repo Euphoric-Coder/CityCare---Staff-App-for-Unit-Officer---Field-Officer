@@ -62,6 +62,7 @@ import {
   ResourceLifecycleStepper,
   SpatialGlassCard,
   StockHealthBar,
+  formatQuantityWithUnit,
   formatResourceTimestamp,
   getRequestStatusTone,
   getResourceTypeVisual,
@@ -152,6 +153,7 @@ export default function IssueResourcesSection({
   const [isUrgent, setIsUrgent] = useState(false);
   const [urgencyJustification, setUrgencyJustification] = useState('');
   const [requiredHoursFromNow, setRequiredHoursFromNow] = useState('4');
+  const [builderValidationError, setBuilderValidationError] = useState<string | null>(null);
 
   // Custom Item State
   const [customName, setCustomName] = useState('');
@@ -356,17 +358,25 @@ export default function IssueResourcesSection({
   const handleSubmitRequest = async (saveAsDraft: boolean) => {
     if (!userId || isSubmitting) return;
     if (draftItems.length === 0) {
-      Alert.alert('No Resources Selected', 'Select at least one municipal or custom resource.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setBuilderValidationError('Select or add at least one municipal or custom resource above.');
       return;
     }
     if (justification.trim().length < 5) {
-      Alert.alert('Justification Required', 'Provide an operational reason (at least 5 characters).');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setBuilderValidationError(
+        'Enter an operational justification (at least 5 characters) explaining why these resources are needed.'
+      );
       return;
     }
     if (isUrgent && urgencyJustification.trim().length < 5) {
-      Alert.alert('Urgency Justification', 'Explain why this resource request is urgent.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setBuilderValidationError(
+        'Provide a mandatory urgency reason (at least 5 characters) when Marked Urgent.'
+      );
       return;
     }
+    setBuilderValidationError(null);
     const hrs = Number(requiredHoursFromNow);
     const requiredByDate =
       Number.isFinite(hrs) && hrs > 0 ? Date.now() + hrs * 3_600_000 : undefined;
@@ -398,9 +408,10 @@ export default function IssueResourcesSection({
       setJustification('');
       setUrgencyJustification('');
       setIsUrgent(false);
+      setBuilderValidationError(null);
       setShowBuilderModal(false);
     } catch (err: any) {
-      Alert.alert('Request Error', err?.message || 'Could not submit resource request.');
+      setBuilderValidationError(String(err?.data || err?.message || 'Could not submit resource request.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -795,7 +806,7 @@ export default function IssueResourcesSection({
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                       <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textSecondary }}>
-                        Qty {rec.suggestedQuantity} {getUnitLabel(rec.unit)}
+                        {formatQuantityWithUnit(rec.suggestedQuantity, getUnitLabel(rec.unit))}
                       </Text>
                       <Text
                         style={{
@@ -1069,7 +1080,7 @@ export default function IssueResourcesSection({
                                 color: spatial.accentBright,
                                 fontVariant: ['tabular-nums'],
                               }}>
-                              {item.requestedQuantity} {getUnitLabel(item.unit)}
+                              {formatQuantityWithUnit(item.requestedQuantity, getUnitLabel(item.unit))}
                             </Text>
                           </View>
                         </View>
@@ -1311,22 +1322,43 @@ export default function IssueResourcesSection({
                   Build Resource Request
                 </Text>
               </View>
-              <TouchableOpacity
-                onPress={() => setShowBuilderModal(false)}
-                style={{
-                  padding: 8,
-                  borderRadius: 11,
-                  backgroundColor: spatial.surfaceMuted,
-                  borderWidth: 1,
-                  borderColor: spatial.borderHairline,
-                }}>
-                <X size={19} color={spatial.textPrimary} />
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {draftItems.length > 0 && (
+                  <View
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4.5,
+                      borderRadius: 999,
+                      backgroundColor: spatial.accentSoftBg,
+                      borderWidth: 1,
+                      borderColor: spatial.borderAccent,
+                    }}>
+                    <Text style={{ fontSize: 11, fontWeight: '900', color: spatial.accentBright }}>
+                      {draftItems.length} selected
+                    </Text>
+                  </View>
+                )}
+                <TouchableOpacity
+                  onPress={() => setShowBuilderModal(false)}
+                  style={{
+                    padding: 8,
+                    borderRadius: 11,
+                    backgroundColor: spatial.surfaceMuted,
+                    borderWidth: 1,
+                    borderColor: spatial.borderHairline,
+                  }}>
+                  <X size={19} color={spatial.textPrimary} />
+                </TouchableOpacity>
+              </View>
             </View>
 
             <ScrollView
               keyboardShouldPersistTaps="handled"
-              contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 34 }}>
+              contentContainerStyle={{
+                padding: 16,
+                gap: 14,
+                paddingBottom: Math.max(42, insets.bottom + 24),
+              }}>
               {/* Search Available City Inventory */}
               <View
                 style={{
@@ -1358,35 +1390,43 @@ export default function IssueResourcesSection({
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={{ gap: 7 }}>
-                {(['all', ...RESOURCE_TYPE_VALUES] as const).map((t) => {
-                  const active = inventoryTypeFilter === t;
+                {(
+                  [
+                    { key: 'all', label: 'All' },
+                    { key: 'consumable_material', label: 'Materials' },
+                    { key: 'reusable_equipment', label: 'Equipment' },
+                    { key: 'manpower', label: 'Manpower' },
+                    { key: 'vehicle', label: 'Vehicles' },
+                  ] as const
+                ).map((t) => {
+                  const active = inventoryTypeFilter === t.key;
                   return (
                     <TouchableOpacity
-                      key={t}
-                      onPress={() => setInventoryTypeFilter(t)}
+                      key={t.key}
+                      onPress={() => setInventoryTypeFilter(t.key)}
                       style={{ borderRadius: 999, overflow: 'hidden' }}>
                       {active ? (
                         <LinearGradient
                           colors={['#0891B2', '#10B981']}
                           start={{ x: 0, y: 0 }}
                           end={{ x: 1, y: 0 }}
-                          style={{ paddingHorizontal: 12, paddingVertical: 7 }}>
+                          style={{ paddingHorizontal: 13, paddingVertical: 7.5 }}>
                           <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#FFFFFF' }}>
-                            {t === 'all' ? 'All Types' : getResourceTypeLabel(t)}
+                            {t.label}
                           </Text>
                         </LinearGradient>
                       ) : (
                         <View
                           style={{
-                            paddingHorizontal: 12,
-                            paddingVertical: 7,
+                            paddingHorizontal: 13,
+                            paddingVertical: 7.5,
                             borderRadius: 999,
                             backgroundColor: spatial.surfaceOpaque,
                             borderWidth: 1,
                             borderColor: spatial.borderHairline,
                           }}>
                           <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.textSecondary }}>
-                            {t === 'all' ? 'All Types' : getResourceTypeLabel(t)}
+                            {t.label}
                           </Text>
                         </View>
                       )}
@@ -1406,7 +1446,25 @@ export default function IssueResourcesSection({
                   }}>
                   CITY INVENTORY CATALOGUE ({availableInventory?.length ?? 0})
                 </Text>
-                {(availableInventory ?? []).slice(0, 8).map((inv: any) => {
+                {(availableInventory ?? []).length === 0 ? (
+                  <View
+                    style={{
+                      padding: 13,
+                      borderRadius: 14,
+                      backgroundColor: spatial.surfaceMuted,
+                      borderWidth: 1,
+                      borderColor: spatial.borderHairline,
+                      gap: 3,
+                    }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: spatial.textPrimary }}>
+                      No matching stocked inventory items
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: spatial.textMuted }}>
+                      Add a custom / unlisted resource below to submit it for Unit Officer review.
+                    </Text>
+                  </View>
+                ) : (
+                  (availableInventory ?? []).slice(0, 8).map((inv: any) => {
                   const visual = getResourceTypeVisual(inv.resourceType, isDark);
                   const TypeIcon = visual.Icon;
                   return (
@@ -1459,7 +1517,8 @@ export default function IssueResourcesSection({
                       />
                     </SpatialGlassCard>
                   );
-                })}
+                })
+                )}
               </View>
 
               {/* Custom Resource Drawer */}
@@ -1618,7 +1677,8 @@ export default function IssueResourcesSection({
                                 {item.isCustomRequest ? ' (Custom)' : ''}
                               </Text>
                               <Text style={{ fontSize: 11, color: spatial.textMuted }}>
-                                {getResourceTypeLabel(item.resourceType)} · {item.unit}
+                                {getResourceTypeLabel(item.resourceType)} ·{' '}
+                                {formatQuantityWithUnit(item.requestedQuantity, getUnitLabel(item.unit))}
                               </Text>
                             </View>
                           </View>
@@ -1693,45 +1753,57 @@ export default function IssueResourcesSection({
                         </View>
 
                         {checklistItems.length > 0 && (
-                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
-                            {checklistItems.slice(0, 5).map((cl) => {
-                              const linked = item.checklistItemId === cl.itemId;
-                              return (
-                                <TouchableOpacity
-                                  key={cl.itemId}
-                                  onPress={() =>
-                                    setDraftItems((prev) =>
-                                      prev.map((p) =>
-                                        p.key === item.key
-                                          ? {
-                                              ...p,
-                                              checklistItemId: linked ? undefined : cl.itemId,
-                                              checklistItemTitle: linked ? undefined : cl.title,
-                                            }
-                                          : p
+                          <View style={{ gap: 6, paddingTop: 2 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                              <Link2 size={11.5} color={spatial.accentCyan} />
+                              <Text style={{ fontSize: 10.5, fontWeight: '800', color: spatial.textSecondary }}>
+                                Link to Checklist Task (optional):
+                              </Text>
+                            </View>
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                              {checklistItems.slice(0, 5).map((cl) => {
+                                const linked = item.checklistItemId === cl.itemId;
+                                return (
+                                  <TouchableOpacity
+                                    key={cl.itemId}
+                                    onPress={() =>
+                                      setDraftItems((prev) =>
+                                        prev.map((p) =>
+                                          p.key === item.key
+                                            ? {
+                                                ...p,
+                                                checklistItemId: linked ? undefined : cl.itemId,
+                                                checklistItemTitle: linked ? undefined : cl.title,
+                                              }
+                                            : p
+                                        )
                                       )
-                                    )
-                                  }
-                                  style={{
-                                    paddingHorizontal: 9,
-                                    paddingVertical: 5,
-                                    borderRadius: 9,
-                                    backgroundColor: linked ? '#0891B2' : spatial.surfaceMuted,
-                                  }}>
-                                  <Text
+                                    }
                                     style={{
-                                      fontSize: 10,
-                                      fontWeight: '800',
-                                      color: linked ? '#FFFFFF' : spatial.textMuted,
-                                    }}
-                                    numberOfLines={1}>
-                                    {linked ? '✓ ' : ''}
-                                    {cl.title.slice(0, 26)}
-                                  </Text>
-                                </TouchableOpacity>
-                              );
-                            })}
-                          </ScrollView>
+                                      maxWidth: 220,
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 6,
+                                      borderRadius: 10,
+                                      backgroundColor: linked ? '#0891B2' : spatial.surfaceMuted,
+                                      borderWidth: 1,
+                                      borderColor: linked ? '#0891B2' : spatial.borderHairline,
+                                    }}>
+                                    <Text
+                                      style={{
+                                        fontSize: 11,
+                                        fontWeight: '800',
+                                        color: linked ? '#FFFFFF' : spatial.textSecondary,
+                                      }}
+                                      numberOfLines={1}
+                                      ellipsizeMode="tail">
+                                      {linked ? '✓ ' : ''}
+                                      {cl.title}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </ScrollView>
+                          </View>
                         )}
                       </SpatialGlassCard>
                     );
@@ -1740,11 +1812,32 @@ export default function IssueResourcesSection({
               )}
 
               {/* Operational Justification & Priority Controls */}
-              <SpatialGlassCard isDark={isDark} innerStyle={{ padding: 14, gap: 11 }}>
+              <SpatialGlassCard isDark={isDark} innerStyle={{ padding: 15, gap: 12 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.textPrimary }}>
+                    Operational Justification *
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: '800',
+                      color:
+                        justification.trim().length >= 5
+                          ? spatial.accentBright
+                          : spatial.textMuted,
+                    }}>
+                    {justification.trim().length >= 5
+                      ? 'Ready ✓'
+                      : `${justification.trim().length}/5+ chars`}
+                  </Text>
+                </View>
                 <TextInput
                   value={justification}
-                  onChangeText={setJustification}
-                  placeholder="Operational justification (why these resources are required)..."
+                  onChangeText={(val) => {
+                    setJustification(val);
+                    if (builderValidationError) setBuilderValidationError(null);
+                  }}
+                  placeholder="Describe why these materials/equipment are needed on site..."
                   placeholderTextColor={spatial.textMuted}
                   multiline
                   style={{
@@ -1752,65 +1845,98 @@ export default function IssueResourcesSection({
                     padding: 12,
                     borderRadius: 12,
                     backgroundColor: spatial.surfaceMuted,
+                    borderWidth: 1,
+                    borderColor: builderValidationError ? spatial.danger : spatial.borderHairline,
                     color: spatial.textPrimary,
                     textAlignVertical: 'top',
                   }}
                 />
 
-                <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                    <Clock size={13} color={spatial.textMuted} />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.textSecondary }}>
-                      Needed (hrs):
+                <View style={{ gap: 7 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                    <Clock size={12.5} color={spatial.accentCyan} />
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.textSecondary }}>
+                      Delivery Window &amp; Priority
                     </Text>
                   </View>
-                  <TextInput
-                    value={requiredHoursFromNow}
-                    onChangeText={setRequiredHoursFromNow}
-                    keyboardType="number-pad"
-                    style={{
-                      width: 62,
-                      padding: 8,
-                      borderRadius: 10,
-                      backgroundColor: spatial.surfaceMuted,
-                      color: spatial.textPrimary,
-                      textAlign: 'center',
-                      fontWeight: '900',
-                    }}
-                  />
-                  <TouchableOpacity
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      setIsUrgent((u) => !u);
-                    }}
-                    style={{
-                      flex: 1,
-                      flexDirection: 'row',
-                      justifyContent: 'center',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingVertical: 9.5,
-                      borderRadius: 11,
-                      backgroundColor: isUrgent ? '#DC2626' : spatial.surfaceMuted,
-                      borderWidth: 1,
-                      borderColor: isUrgent ? '#DC2626' : spatial.borderHairline,
-                    }}>
-                    <Flame size={13} color={isUrgent ? '#FFFFFF' : '#EF4444'} />
-                    <Text
+                  <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                    {['2', '4', '8', '24'].map((preset) => (
+                      <TouchableOpacity
+                        key={preset}
+                        onPress={() => setRequiredHoursFromNow(preset)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          backgroundColor:
+                            requiredHoursFromNow === preset
+                              ? '#0891B2'
+                              : spatial.surfaceMuted,
+                        }}>
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: '800',
+                            color:
+                              requiredHoursFromNow === preset
+                                ? '#FFFFFF'
+                                : spatial.textSecondary,
+                          }}>
+                          {preset}h
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                    <TextInput
+                      value={requiredHoursFromNow}
+                      onChangeText={setRequiredHoursFromNow}
+                      keyboardType="number-pad"
                       style={{
-                        fontSize: 12,
-                        fontWeight: '800',
-                        color: isUrgent ? '#FFFFFF' : spatial.textPrimary,
+                        width: 48,
+                        paddingVertical: 7,
+                        borderRadius: 10,
+                        backgroundColor: spatial.surfaceMuted,
+                        color: spatial.textPrimary,
+                        textAlign: 'center',
+                        fontWeight: '900',
+                      }}
+                    />
+                    <TouchableOpacity
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        setIsUrgent((u) => !u);
+                      }}
+                      style={{
+                        flex: 1,
+                        flexDirection: 'row',
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingVertical: 9,
+                        borderRadius: 11,
+                        backgroundColor: isUrgent ? '#DC2626' : spatial.surfaceMuted,
+                        borderWidth: 1,
+                        borderColor: isUrgent ? '#DC2626' : spatial.borderHairline,
                       }}>
-                      {isUrgent ? 'Marked Urgent' : 'Mark Urgent'}
-                    </Text>
-                  </TouchableOpacity>
+                      <Flame size={13} color={isUrgent ? '#FFFFFF' : '#EF4444'} />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '800',
+                          color: isUrgent ? '#FFFFFF' : spatial.textPrimary,
+                        }}>
+                        {isUrgent ? 'Urgent' : 'Normal'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
 
                 {isUrgent && (
                   <TextInput
                     value={urgencyJustification}
-                    onChangeText={setUrgencyJustification}
+                    onChangeText={(val) => {
+                      setUrgencyJustification(val);
+                      if (builderValidationError) setBuilderValidationError(null);
+                    }}
                     placeholder="Mandatory urgency reason (e.g. exposed live cable / SLA critical)..."
                     placeholderTextColor={spatial.textMuted}
                     style={{
@@ -1824,6 +1950,25 @@ export default function IssueResourcesSection({
                   />
                 )}
               </SpatialGlassCard>
+
+              {builderValidationError && (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: 11,
+                    borderRadius: 12,
+                    backgroundColor: spatial.dangerSoftBg,
+                    borderWidth: 1,
+                    borderColor: isDark ? 'rgba(248,113,113,0.4)' : '#FECACA',
+                  }}>
+                  <AlertTriangle size={15} color={spatial.danger} />
+                  <Text style={{ flex: 1, fontSize: 12, fontWeight: '700', color: spatial.danger }}>
+                    {builderValidationError}
+                  </Text>
+                </View>
+              )}
 
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <TouchableOpacity

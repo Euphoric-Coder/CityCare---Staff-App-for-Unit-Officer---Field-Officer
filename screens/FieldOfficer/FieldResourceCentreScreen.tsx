@@ -39,20 +39,25 @@ import { Id } from 'convex/_generated/dataModel';
 import { useUser } from 'context/UserContext';
 import {
   ResourceCondition,
+  computeLineItemQuantities,
   getResourceAvailabilityLabel,
   getResourceRequestStatusLabel,
+  getResourceSourceTypeLabel,
   getResourceTypeLabel,
+  getShortageEscalationStatusLabel,
   getUnitLabel,
 } from 'lib/resourceConfig';
 import { getSpatialTheme } from 'lib/spatialTheme';
 import {
   FuturisticBeaconBadge,
   RadialTelemetryRing,
+  ResourceFulfilmentProgressBar,
   ResourceLifecycleStepper,
   SpatialGlassCard,
   StockHealthBar,
   formatResourceTimestamp,
   getAvailabilityTone,
+  getEscalationStatusTone,
   getRequestStatusTone,
   getResourceTypeVisual,
 } from 'components/shared/ResourceUiPrimitives';
@@ -309,11 +314,48 @@ export default function FieldResourceCentreScreen() {
         {/* Compact Neon Progress Stepper */}
         <ResourceLifecycleStepper request={req} isDark={isDark} compact />
 
+        {/* Shortage Escalations Progress (No GPS Check-In Required) */}
+        {Array.isArray(req.escalations) && req.escalations.length > 0 && (
+          <View style={{ gap: 5 }}>
+            {req.escalations.map((esc: any) => {
+              const escTone = getEscalationStatusTone(esc.normalizedStatus ?? esc.status, isDark);
+              return (
+                <View
+                  key={String(esc._id)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 7.5,
+                    borderRadius: 11,
+                    backgroundColor: escTone.bg,
+                    borderWidth: 1,
+                    borderColor: escTone.border,
+                    gap: 2,
+                  }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontSize: 11, fontWeight: '900', color: escTone.text }}>
+                      Shortage #{esc.escalationCode} · {esc.addressedQuantity ?? 0}/{esc.shortfallQuantity} addressed
+                    </Text>
+                    <Text style={{ fontSize: 9.5, fontWeight: '900', color: escTone.text }}>
+                      {(esc.statusLabel ?? getShortageEscalationStatusLabel(esc.status)).toUpperCase()}
+                    </Text>
+                  </View>
+                  {esc.resolutionNotes && (
+                    <Text style={{ fontSize: 11, color: spatial.textPrimary }} numberOfLines={2}>
+                      {esc.resolutionNotes}
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        )}
+
         {/* Structured Telemetry Item Cards */}
         <View style={{ gap: 6 }}>
           {(req.items ?? []).map((item: any) => {
             const visual = getResourceTypeVisual(item.resourceType, isDark);
             const TypeIcon = visual.Icon;
+            const q = computeLineItemQuantities(item);
             return (
               <View
                 key={item.itemId}
@@ -323,7 +365,7 @@ export default function FieldResourceCentreScreen() {
                   backgroundColor: spatial.surfaceMuted,
                   borderWidth: 1,
                   borderColor: spatial.borderHairline,
-                  gap: 5,
+                  gap: 6,
                 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <View
@@ -339,11 +381,16 @@ export default function FieldResourceCentreScreen() {
                     }}>
                     <TypeIcon size={14} color={visual.color} />
                   </View>
-                  <Text
-                    style={{ flex: 1, fontSize: 13, fontWeight: '800', color: spatial.textPrimary }}
-                    numberOfLines={1}>
-                    {item.resourceName}
-                  </Text>
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={{ fontSize: 13, fontWeight: '800', color: spatial.textPrimary }}
+                      numberOfLines={1}>
+                      {item.resourceName}
+                    </Text>
+                    <Text style={{ fontSize: 9.5, color: spatial.textMuted }}>
+                      {getResourceSourceTypeLabel(q.sourceType)}
+                    </Text>
+                  </View>
                   <Text
                     style={{
                       fontSize: 12,
@@ -351,9 +398,16 @@ export default function FieldResourceCentreScreen() {
                       color: spatial.accentCyan,
                       fontVariant: ['tabular-nums'],
                     }}>
-                    {item.requestedQuantity} {getUnitLabel(item.unit)}
+                    Req {q.requestedQuantity} {getUnitLabel(item.unit)}
                   </Text>
                 </View>
+
+                <ResourceFulfilmentProgressBar
+                  requested={q.requestedQuantity}
+                  approved={q.approvedQuantity}
+                  issued={q.issuedQuantity}
+                  isDark={isDark}
+                />
 
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                   <Text
@@ -363,25 +417,31 @@ export default function FieldResourceCentreScreen() {
                       color: spatial.textSecondary,
                       fontVariant: ['tabular-nums'],
                     }}>
-                    Appr {item.approvedQuantity} · Iss {item.issuedQuantity} · Rec{' '}
-                    {item.receivedQuantity}
+                    Appr {q.approvedQuantity} · Res {q.reservedQuantity} · Iss {q.issuedQuantity} · Rec{' '}
+                    {q.receivedQuantity}
+                    {q.outstandingFulfilmentQuantity > 0 ? ` · Outst ${q.outstandingFulfilmentQuantity}` : ''}
                   </Text>
-                  {(item.consumedQuantity ?? 0) > 0 && (
+                  {q.consumedQuantity > 0 && (
                     <Text style={{ fontSize: 10.5, fontWeight: '800', color: spatial.accentBright }}>
-                      · Used {item.consumedQuantity}
+                      · Used {q.consumedQuantity}
                     </Text>
                   )}
-                  {(item.returnedQuantity ?? 0) > 0 && (
+                  {q.returnedQuantity > 0 && (
                     <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#A78BFA' }}>
-                      · Returned {item.returnedQuantity}
+                      · Returned {q.returnedQuantity}
                     </Text>
                   )}
-                  {(item.pendingReturnQuantity ?? 0) > 0 && (
+                  {q.pendingReturnQuantity > 0 && (
                     <Text style={{ fontSize: 10.5, fontWeight: '800', color: spatial.warning }}>
-                      · Pending Ret {item.pendingReturnQuantity}
+                      · Pending Ret {q.pendingReturnQuantity}
                     </Text>
                   )}
                 </View>
+                {item.decisionReason && q.remainingUnapprovedQuantity > 0 && (
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: spatial.warning }}>
+                    Partial Reason: {item.decisionReason}
+                  </Text>
+                )}
               </View>
             );
           })}

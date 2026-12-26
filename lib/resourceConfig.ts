@@ -59,6 +59,51 @@ export const RESOURCE_AVAILABILITY_STATUS_VALUES = [
 
 export type ResourceAvailabilityStatus = (typeof RESOURCE_AVAILABILITY_STATUS_VALUES)[number];
 
+export const RESOURCE_SOURCE_TYPE_VALUES = [
+  'catalogue_linked',
+  'alternative_linked',
+  'externally_sourced',
+  'custom_awaiting_sourcing',
+] as const;
+
+export type ResourceSourceType = (typeof RESOURCE_SOURCE_TYPE_VALUES)[number];
+
+export const EXTERNAL_SOURCING_STATUS_VALUES = [
+  'not_applicable',
+  'awaiting_sourcing',
+  'confirmed',
+  'rejected',
+] as const;
+
+export type ExternalSourcingStatus = (typeof EXTERNAL_SOURCING_STATUS_VALUES)[number];
+
+export const SHORTAGE_ESCALATION_STATUS_VALUES = [
+  'draft',
+  'escalated_to_city_admin',
+  'under_review',
+  'replenishment_pending',
+  'alternative_proposed',
+  'partially_addressed',
+  'resolved',
+  'rejected',
+  'cancelled',
+  // Legacy V2.5 aliases preserved for backward-compatibility
+  'open',
+  'in_review',
+  'dismissed',
+] as const;
+
+export type ShortageEscalationStatus = (typeof SHORTAGE_ESCALATION_STATUS_VALUES)[number];
+
+export const PARTIAL_APPROVAL_REASONS = [
+  'Insufficient inventory',
+  'Limited equipment availability',
+  'Immediate operational requirement',
+  'Remaining stock expected later',
+  'Alternative resource available',
+  'Other reason',
+] as const;
+
 export const RESOURCE_REQUEST_STATUS_VALUES = [
   'draft',
   'pending_approval',
@@ -84,6 +129,9 @@ export const RESOURCE_READINESS_VALUES = [
   'awaiting_collection',
   'additional_resources_required',
   'awaiting_materials',
+  'shortage_escalated',
+  'awaiting_external_resources',
+  'resources_available_again',
   'equipment_unavailable',
   'manpower_requested',
 ] as const;
@@ -178,9 +226,149 @@ export const RESOURCE_READINESS_LABELS: Record<ResourceReadinessStatus, string> 
   awaiting_collection: 'Awaiting Collection',
   additional_resources_required: 'Additional Resources Required',
   awaiting_materials: 'Awaiting Materials',
+  shortage_escalated: 'Shortage Escalated',
+  awaiting_external_resources: 'Awaiting External Resources',
+  resources_available_again: 'Resources Available Again',
   equipment_unavailable: 'Equipment Unavailable',
   manpower_requested: 'Manpower Requested',
 };
+
+export const RESOURCE_SOURCE_TYPE_LABELS: Record<ResourceSourceType, string> = {
+  catalogue_linked: 'Catalogue Inventory',
+  alternative_linked: 'Alternative Inventory',
+  externally_sourced: 'Externally Sourced',
+  custom_awaiting_sourcing: 'Custom — Awaiting Sourcing',
+};
+
+export const SHORTAGE_ESCALATION_STATUS_LABELS: Record<ShortageEscalationStatus, string> = {
+  draft: 'Draft',
+  escalated_to_city_admin: 'Escalated to City Admin',
+  under_review: 'Under Review',
+  replenishment_pending: 'Replenishment Pending',
+  alternative_proposed: 'Alternative Proposed',
+  partially_addressed: 'Partially Addressed',
+  resolved: 'Resolved',
+  rejected: 'Rejected',
+  cancelled: 'Cancelled',
+  open: 'Escalated to City Admin',
+  in_review: 'Under Review',
+  dismissed: 'Rejected',
+};
+
+export function normalizeShortageEscalationStatus(status: unknown): ShortageEscalationStatus {
+  const s = String(status ?? 'escalated_to_city_admin').trim().toLowerCase();
+  if (s === 'open') return 'escalated_to_city_admin';
+  if (s === 'in_review') return 'under_review';
+  if (s === 'dismissed') return 'rejected';
+  if ((SHORTAGE_ESCALATION_STATUS_VALUES as readonly string[]).includes(s)) {
+    return s as ShortageEscalationStatus;
+  }
+  return 'escalated_to_city_admin';
+}
+
+export function isActiveShortageEscalationStatus(status: unknown): boolean {
+  const norm = normalizeShortageEscalationStatus(status);
+  return ![
+    'resolved',
+    'rejected',
+    'cancelled',
+    'dismissed',
+  ].includes(norm);
+}
+
+export function getShortageEscalationStatusLabel(status: unknown): string {
+  const norm = normalizeShortageEscalationStatus(status);
+  return SHORTAGE_ESCALATION_STATUS_LABELS[norm] ?? 'Escalated to City Admin';
+}
+
+export function getResourceSourceTypeLabel(sourceType: unknown): string {
+  return RESOURCE_SOURCE_TYPE_LABELS[sourceType as ResourceSourceType] ?? 'Catalogue Inventory';
+}
+
+export const ALLOWED_ESCALATION_STATUS_TRANSITIONS: Record<
+  ShortageEscalationStatus,
+  ShortageEscalationStatus[]
+> = {
+  draft: ['escalated_to_city_admin', 'cancelled'],
+  escalated_to_city_admin: [
+    'escalated_to_city_admin',
+    'under_review',
+    'replenishment_pending',
+    'alternative_proposed',
+    'partially_addressed',
+    'resolved',
+    'rejected',
+    'cancelled',
+  ],
+  under_review: [
+    'under_review',
+    'replenishment_pending',
+    'alternative_proposed',
+    'partially_addressed',
+    'resolved',
+    'rejected',
+    'cancelled',
+  ],
+  replenishment_pending: [
+    'replenishment_pending',
+    'under_review',
+    'alternative_proposed',
+    'partially_addressed',
+    'resolved',
+    'rejected',
+    'cancelled',
+  ],
+  alternative_proposed: [
+    'alternative_proposed',
+    'under_review',
+    'replenishment_pending',
+    'partially_addressed',
+    'resolved',
+    'rejected',
+    'cancelled',
+  ],
+  partially_addressed: [
+    'partially_addressed',
+    'under_review',
+    'replenishment_pending',
+    'alternative_proposed',
+    'resolved',
+    'rejected',
+    'cancelled',
+  ],
+  resolved: [],
+  rejected: [],
+  cancelled: [],
+  open: [
+    'under_review',
+    'replenishment_pending',
+    'alternative_proposed',
+    'partially_addressed',
+    'resolved',
+    'rejected',
+    'cancelled',
+  ],
+  in_review: [
+    'replenishment_pending',
+    'alternative_proposed',
+    'partially_addressed',
+    'resolved',
+    'rejected',
+    'cancelled',
+  ],
+  dismissed: [],
+};
+
+export function canTransitionShortageEscalationStatus(
+  fromStatus: unknown,
+  toStatus: unknown
+): boolean {
+  const fromNorm = normalizeShortageEscalationStatus(fromStatus);
+  const toNorm = normalizeShortageEscalationStatus(toStatus);
+  const allowed = ALLOWED_ESCALATION_STATUS_TRANSITIONS[fromNorm];
+  if (!allowed) return false;
+  return allowed.includes(toNorm);
+}
 
 export function isConsumableResourceType(type: unknown): boolean {
   return type === 'consumable_material';
@@ -293,13 +481,162 @@ export const ALLOWED_REQUEST_STATUS_TRANSITIONS: Record<ResourceRequestStatus, R
     'rejected',
     'cancelled',
   ],
-  partially_issued: ['partially_issued', 'issued', 'received', 'in_use', 'completed', 'cancelled'],
+  partially_issued: [
+    'partially_approved',
+    'approved',
+    'awaiting_availability',
+    'partially_issued',
+    'issued',
+    'received',
+    'in_use',
+    'completed',
+    'cancelled',
+  ],
   issued: ['issued', 'received', 'in_use', 'completed', 'cancelled'],
-  received: ['received', 'in_use', 'partially_issued', 'issued', 'completed', 'cancelled'],
-  in_use: ['in_use', 'partially_issued', 'issued', 'completed'],
+  received: ['received', 'partially_approved', 'approved', 'in_use', 'partially_issued', 'issued', 'completed', 'cancelled'],
+  in_use: ['in_use', 'partially_approved', 'approved', 'partially_issued', 'issued', 'completed'],
   completed: ['completed'],
   cancelled: [],
 };
+
+export interface LineItemQuantities {
+  requestedQuantity: number;
+  approvedQuantity: number;
+  remainingUnapprovedQuantity: number;
+  reservedQuantity: number;
+  unreservedApprovedQuantity: number;
+  issuedQuantity: number;
+  reservedReadyToIssueQuantity: number;
+  unissuedApprovedQuantity: number;
+  receivedQuantity: number;
+  pendingReceiptQuantity: number;
+  consumedQuantity: number;
+  damagedQuantity: number;
+  returnedQuantity: number;
+  pendingReturnQuantity: number;
+  accountedQuantity: number;
+  returnableInPossessionQuantity: number;
+  outstandingUnreconciledIssuedQuantity: number;
+  outstandingFulfilmentQuantity: number;
+  sourceType: ResourceSourceType;
+  isSupplyConfirmed: boolean;
+  confirmedExternalQuantity: number;
+}
+
+export function resolveLineItemSourceType(item: any): ResourceSourceType {
+  if (item?.sourceType && (RESOURCE_SOURCE_TYPE_VALUES as readonly string[]).includes(item.sourceType)) {
+    return item.sourceType as ResourceSourceType;
+  }
+  if (item?.alternativeInventoryId && !item?.inventoryId) {
+    return 'alternative_linked';
+  }
+  if (item?.inventoryId) {
+    return item?.alternativeInventoryId && String(item.alternativeInventoryId) === String(item.inventoryId)
+      ? 'alternative_linked'
+      : 'catalogue_linked';
+  }
+  if (item?.externalSourcingStatus === 'confirmed') {
+    return 'externally_sourced';
+  }
+  return 'custom_awaiting_sourcing';
+}
+
+export function isLineItemSupplyConfirmed(item: any): boolean {
+  const sourceType = resolveLineItemSourceType(item);
+  if (sourceType === 'catalogue_linked' || sourceType === 'alternative_linked') {
+    return Boolean(item?.inventoryId || item?.alternativeInventoryId);
+  }
+  if (sourceType === 'externally_sourced') {
+    return item?.externalSourcingStatus === 'confirmed' && (item?.confirmedExternalQuantity ?? 0) > 0;
+  }
+  return false;
+}
+
+/**
+ * Single authoritative line-item quantity & fulfilment calculator used by both
+ * backend mutations and frontend dashboards so reservation/issuance figures
+ * are never double-subtracted or drifted across clients.
+ *
+ * NOTE: `reservedQuantity` ALWAYS represents CURRENT OUTSTANDING UNISSUED RESERVATIONS.
+ * Total allocated against approved limit = `reservedQuantity + issuedQuantity <= approvedQuantity`.
+ */
+export function computeLineItemQuantities(item: any): LineItemQuantities {
+  const requestedQuantity = Math.max(0, Number(item?.requestedQuantity ?? 0));
+  const approvedQuantity = Math.max(0, Math.min(requestedQuantity, Number(item?.approvedQuantity ?? 0)));
+  const remainingUnapprovedQuantity = Math.max(0, requestedQuantity - approvedQuantity);
+  const issuedQuantity = Math.max(0, Math.min(approvedQuantity, Number(item?.issuedQuantity ?? 0)));
+  const reservedQuantity = Math.max(0, Number(item?.reservedQuantity ?? 0));
+  const unreservedApprovedQuantity = Math.max(0, approvedQuantity - reservedQuantity - issuedQuantity);
+  const unissuedApprovedQuantity = Math.max(0, approvedQuantity - issuedQuantity);
+  const reservedReadyToIssueQuantity = Math.min(reservedQuantity, unissuedApprovedQuantity);
+  const receivedQuantity = Math.max(0, Math.min(issuedQuantity, Number(item?.receivedQuantity ?? 0)));
+  const pendingReceiptQuantity = Math.max(0, issuedQuantity - receivedQuantity);
+  const consumedQuantity = Math.max(0, Number(item?.consumedQuantity ?? 0));
+  const damagedQuantity = Math.max(0, Number(item?.damagedQuantity ?? 0));
+  const returnedQuantity = Math.max(0, Number(item?.returnedQuantity ?? 0));
+  const pendingReturnQuantity = Math.max(0, Number(item?.pendingReturnQuantity ?? 0));
+  const accountedQuantity = consumedQuantity + damagedQuantity + returnedQuantity;
+  const returnableInPossessionQuantity = Math.max(
+    0,
+    receivedQuantity - accountedQuantity - pendingReturnQuantity
+  );
+  const outstandingUnreconciledIssuedQuantity = Math.max(0, issuedQuantity - accountedQuantity);
+  const outstandingFulfilmentQuantity = Math.max(0, requestedQuantity - issuedQuantity);
+  const sourceType = resolveLineItemSourceType(item);
+  const isSupplyConfirmed = isLineItemSupplyConfirmed(item);
+  const confirmedExternalQuantity = Math.max(0, Number(item?.confirmedExternalQuantity ?? 0));
+
+  return {
+    requestedQuantity,
+    approvedQuantity,
+    remainingUnapprovedQuantity,
+    reservedQuantity,
+    unreservedApprovedQuantity,
+    issuedQuantity,
+    reservedReadyToIssueQuantity,
+    unissuedApprovedQuantity,
+    receivedQuantity,
+    pendingReceiptQuantity,
+    consumedQuantity,
+    damagedQuantity,
+    returnedQuantity,
+    pendingReturnQuantity,
+    accountedQuantity,
+    returnableInPossessionQuantity,
+    outstandingUnreconciledIssuedQuantity,
+    outstandingFulfilmentQuantity,
+    sourceType,
+    isSupplyConfirmed,
+    confirmedExternalQuantity,
+  };
+}
+
+export function validatePositiveUnitQuantity(
+  quantity: unknown,
+  unit: ResourceUnit | string,
+  label = 'Quantity'
+): { valid: boolean; normalized: number; error?: string } {
+  const num = Number(quantity);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { valid: false, normalized: 0, error: `${label} must be a positive number.` };
+  }
+  const normalized = Math.round(num);
+  if (Math.abs(num - normalized) > 1e-6) {
+    return {
+      valid: false,
+      normalized: 0,
+      error: `${label} (${unit}) must be a whole number without fractional parts.`,
+    };
+  }
+  if (normalized > RESOURCE_POLICY.MAX_QUANTITY) {
+    return {
+      valid: false,
+      normalized: 0,
+      error: `${label} exceeds the maximum allowed per line item (${RESOURCE_POLICY.MAX_QUANTITY}).`,
+    };
+  }
+  return { valid: true, normalized };
+}
 
 export function canTransitionResourceRequestStatus(
   fromStatus: ResourceRequestStatus,
@@ -377,15 +714,15 @@ export function deriveRequestStatusFromItems(
       (i.consumedQuantity ?? 0) > 0 ||
       (i.pendingReturnQuantity ?? 0) > 0
   );
-  if (anyInUse && totalIssued >= totalApproved) {
+  if (anyInUse && !anyAwaitingAvail && totalIssued >= totalApproved) {
     return 'in_use';
   }
 
-  if (totalIssued > 0 && totalIssued < totalApproved) {
+  if (totalIssued > 0 && (totalIssued < totalApproved || anyAwaitingAvail || anyPending)) {
     return 'partially_issued';
   }
 
-  if (totalIssued >= totalApproved && totalApproved > 0) {
+  if (totalIssued >= totalApproved && totalApproved > 0 && !anyAwaitingAvail && !anyPending) {
     if (totalReceived >= totalIssued) {
       return anyInUse ? 'in_use' : 'received';
     }
@@ -960,6 +1297,10 @@ export interface IssueResourceReadinessEvaluation {
   isConfirmedBlocker: boolean;
   blockerReason: string | null;
   hasActiveRequests: boolean;
+  hasPartialAvailability: boolean;
+  hasActiveEscalation: boolean;
+  hasResolvedEscalation: boolean;
+  needsPlanReassessment: boolean;
   pendingApprovalCount: number;
   awaitingCollectionCount: number;
   shortageCount: number;
@@ -968,11 +1309,14 @@ export interface IssueResourceReadinessEvaluation {
 
 /**
  * Evaluates authoritative issue resource readiness from active work-cycle resource requests
- * for display on Work Checklists and consumption by V2.4 Smart Work Planner without confusing
- * optional advisory recommendations with confirmed blockers.
+ * and linked shortage escalations for Work Checklists and V2.4 Smart Work Planner.
+ *
+ * Partial availability (e.g. 6 of 10 LED streetlights issued/approved) allows the officer to
+ * start inspection or partial field work instead of unconditionally locking the task as blocked.
  */
 export function evaluateIssueResourceReadiness(
-  requests: any[] = []
+  requests: any[] = [],
+  escalations: any[] = []
 ): IssueResourceReadinessEvaluation {
   const nonTerminal = requests.filter(
     (r) => r && r.status !== 'cancelled' && r.status !== 'rejected'
@@ -985,6 +1329,10 @@ export function evaluateIssueResourceReadiness(
       isConfirmedBlocker: false,
       blockerReason: null,
       hasActiveRequests: false,
+      hasPartialAvailability: false,
+      hasActiveEscalation: false,
+      hasResolvedEscalation: false,
+      needsPlanReassessment: false,
       pendingApprovalCount: 0,
       awaitingCollectionCount: 0,
       shortageCount: 0,
@@ -998,9 +1346,18 @@ export function evaluateIssueResourceReadiness(
   let equipmentUnavailableCount = 0;
   let manpowerRequestedCount = 0;
   let awaitingMaterialsCount = 0;
+  let awaitingExternalCount = 0;
   let partiallyAvailableCount = 0;
   let outstandingReturnCount = 0;
+  let totalApprovedOrIssuedUnits = 0;
   let blockerReason: string | null = null;
+
+  const activeEscalations = (escalations ?? []).filter((e) =>
+    isActiveShortageEscalationStatus(e?.status)
+  );
+  const resolvedEscalations = (escalations ?? []).filter(
+    (e) => normalizeShortageEscalationStatus(e?.status) === 'resolved'
+  );
 
   for (const req of nonTerminal) {
     if (req.status === 'pending_approval' || req.status === 'draft') {
@@ -1009,7 +1366,7 @@ export function evaluateIssueResourceReadiness(
     if (req.status === 'issued' || req.status === 'partially_issued') {
       awaitingCollectionCount += 1;
     }
-    if (req.status === 'awaiting_availability' || req.hasShortageEscalation) {
+    if (req.status === 'awaiting_availability') {
       shortageCount += 1;
     }
     if (req.status === 'partially_approved') {
@@ -1019,39 +1376,87 @@ export function evaluateIssueResourceReadiness(
     const items: any[] = Array.isArray(req.items) ? req.items : [];
     for (const item of items) {
       if (item.itemStatus === 'cancelled' || item.itemStatus === 'rejected') continue;
-      if ((item.pendingReturnQuantity ?? 0) > 0 || (item.returnRequired && (item.issuedQuantity ?? 0) > (item.returnedQuantity ?? 0) + (item.damagedQuantity ?? 0))) {
+      const q = computeLineItemQuantities(item);
+      totalApprovedOrIssuedUnits += q.approvedQuantity + q.issuedQuantity;
+
+      if (
+        q.pendingReturnQuantity > 0 ||
+        (item.returnRequired && q.outstandingUnreconciledIssuedQuantity > 0)
+      ) {
         outstandingReturnCount += 1;
       }
-      if (item.itemStatus === 'awaiting_availability' || (item.awaitingQuantity ?? 0) > 0) {
-        if (item.resourceType === 'reusable_equipment' || item.resourceType === 'vehicle') {
-          equipmentUnavailableCount += 1;
-          blockerReason =
-            blockerReason || `${item.resourceName} is currently unavailable in inventory.`;
-        } else if (item.resourceType === 'manpower') {
-          manpowerRequestedCount += 1;
-        } else {
-          awaitingMaterialsCount += 1;
-          blockerReason =
-            blockerReason || `${item.resourceName} stock is awaiting replenishment.`;
+
+      if (q.sourceType === 'custom_awaiting_sourcing' && q.approvedQuantity > 0 && !q.isSupplyConfirmed) {
+        awaitingExternalCount += 1;
+        blockerReason =
+          blockerReason || `${item.resourceName} is awaiting external or catalogue sourcing confirmation.`;
+      }
+
+      if (q.approvedQuantity > 0 && q.remainingUnapprovedQuantity > 0) {
+        partiallyAvailableCount += 1;
+      }
+
+      if (item.itemStatus === 'awaiting_availability' || q.remainingUnapprovedQuantity > 0) {
+        if (q.approvedQuantity === 0) {
+          if (item.resourceType === 'reusable_equipment' || item.resourceType === 'vehicle') {
+            equipmentUnavailableCount += 1;
+            blockerReason =
+              blockerReason || `${item.resourceName} is currently unavailable in inventory.`;
+          } else if (item.resourceType === 'manpower') {
+            manpowerRequestedCount += 1;
+          } else {
+            awaitingMaterialsCount += 1;
+            blockerReason =
+              blockerReason || `${item.resourceName} stock is awaiting replenishment.`;
+          }
         }
-      } else if (item.resourceType === 'manpower' && (item.issuedQuantity ?? 0) < (item.requestedQuantity ?? 0)) {
+      } else if (item.resourceType === 'manpower' && q.issuedQuantity < q.requestedQuantity) {
         manpowerRequestedCount += 1;
       }
     }
   }
 
+  const hasActiveEscalation =
+    activeEscalations.length > 0 || nonTerminal.some((r) => Boolean(r.hasShortageEscalation));
+  const hasResolvedEscalation =
+    resolvedEscalations.length > 0 && !hasActiveEscalation && pendingApprovalCount === 0 && shortageCount === 0;
+  const hasUnapprovedWorkAfterResolution =
+    hasResolvedEscalation &&
+    nonTerminal.some((r) =>
+      (r.items ?? []).some((i: any) => (i.awaitingQuantity ?? 0) > 0)
+    );
+
   let status: ResourceReadinessStatus = 'resources_ready';
   let isConfirmedBlocker = false;
+  let needsPlanReassessment = false;
 
-  if (equipmentUnavailableCount > 0) {
+  if (equipmentUnavailableCount > 0 && totalApprovedOrIssuedUnits === 0) {
     status = 'equipment_unavailable';
     isConfirmedBlocker = true;
-  } else if (awaitingMaterialsCount > 0 || shortageCount > 0) {
-    status = 'awaiting_materials';
+  } else if (hasUnapprovedWorkAfterResolution) {
+    status = 'resources_available_again';
+    isConfirmedBlocker = false;
+    needsPlanReassessment = true;
+  } else if (awaitingExternalCount > 0 && totalApprovedOrIssuedUnits === 0) {
+    status = 'awaiting_external_resources';
     isConfirmedBlocker = true;
-    blockerReason = blockerReason || 'Essential material stock shortage confirmed.';
+  } else if (hasActiveEscalation && totalApprovedOrIssuedUnits === 0) {
+    status = awaitingMaterialsCount > 0 ? 'awaiting_materials' : 'shortage_escalated';
+    isConfirmedBlocker = true;
+    blockerReason = blockerReason || 'Essential resource shortage escalated to City Admin.';
   } else if (partiallyAvailableCount > 0) {
     status = 'partially_available';
+    isConfirmedBlocker = false;
+  } else if (hasActiveEscalation) {
+    status = 'shortage_escalated';
+    isConfirmedBlocker = false;
+  } else if (awaitingMaterialsCount > 0 || shortageCount > 0) {
+    status = 'awaiting_materials';
+    isConfirmedBlocker = totalApprovedOrIssuedUnits === 0;
+    blockerReason = blockerReason || 'Essential material stock shortage confirmed.';
+  } else if (awaitingExternalCount > 0) {
+    status = 'awaiting_external_resources';
+    isConfirmedBlocker = false;
   } else if (manpowerRequestedCount > 0 && pendingApprovalCount > 0) {
     status = 'manpower_requested';
   } else if (awaitingCollectionCount > 0) {
@@ -1066,9 +1471,13 @@ export function evaluateIssueResourceReadiness(
     isConfirmedBlocker,
     blockerReason,
     hasActiveRequests: true,
+    hasPartialAvailability: partiallyAvailableCount > 0,
+    hasActiveEscalation,
+    hasResolvedEscalation,
+    needsPlanReassessment,
     pendingApprovalCount,
     awaitingCollectionCount,
-    shortageCount,
+    shortageCount: shortageCount + (hasActiveEscalation ? activeEscalations.length || 1 : 0),
     outstandingReturnCount,
   };
 }

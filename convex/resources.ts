@@ -17,20 +17,27 @@ import {
 } from './siteVisitAnalytics';
 import {
   canTransitionResourceRequestStatus,
+  canTransitionShortageEscalationStatus,
   computeInventoryAvailabilityStatus,
+  computeLineItemQuantities,
   deriveRequestStatusFromItems,
   evaluateIssueResourceReadiness,
   getDeterministicResourceRecommendations,
   getResourceRequestStatusLabel,
+  getShortageEscalationStatusLabel,
   getUnitLabel,
+  isActiveShortageEscalationStatus,
   isConsumableResourceType,
   isReusableOrFleetType,
+  normalizeShortageEscalationStatus,
   RESOURCE_POLICY,
   ResourceCondition,
   ResourceRequestStatus,
   ResourceType,
   ResourceUnit,
+  ShortageEscalationStatus,
   validateGeminiResourceSuggestions,
+  validatePositiveUnitQuantity,
 } from '../lib/resourceConfig';
 
 const resourceTypeValidator = v.union(
@@ -172,6 +179,7 @@ async function sendResourceNotification(
     userId: string;
     issueId?: Id<'issues'>;
     resourceRequestId?: Id<'resourceRequests'>;
+    resourceEscalationId?: Id<'resourceShortageEscalations'>;
     title: string;
     message: string;
     type: string;
@@ -192,6 +200,7 @@ async function sendResourceNotification(
     userId: String(params.userId),
     issueId: params.issueId,
     resourceRequestId: params.resourceRequestId,
+    resourceEscalationId: params.resourceEscalationId,
     dedupeKey: params.dedupeKey,
     title: params.title,
     message: params.message,
@@ -396,7 +405,12 @@ export async function computeIssueResourceReadinessSummary(
           .withIndex('by_issue', (q: any) => q.eq('issueId', issueId))
           .collect();
 
-  const readiness = evaluateIssueResourceReadiness(requests);
+  const issueEscalations = await ctx.db
+    .query('resourceShortageEscalations')
+    .withIndex('by_primary_issue', (q: any) => q.eq('primaryIssueId', issueId))
+    .collect();
+
+  const readiness = evaluateIssueResourceReadiness(requests, issueEscalations);
 
   const byChecklistItemId: Record<
     string,
@@ -1057,6 +1071,9 @@ export const recordStockAdjustment = mutation({
     quantity: v.optional(v.number()),
     operationalCondition: v.optional(resourceConditionValidator),
     reason: v.string(),
+    replenishmentReference: v.optional(v.string()),
+    associatedEscalationId: v.optional(v.id('resourceShortageEscalations')),
+    storageLocation: v.optional(v.string()),
     idempotencyKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -1085,9 +1102,13 @@ export const recordStockAdjustment = mutation({
       }
     }
 
-    const qty = Math.round(args.quantity ?? 0);
-    if (args.adjustmentType !== 'set_condition' && (!Number.isFinite(qty) || qty <= 0)) {
-      throw new ConvexError('Adjustment quantity must be greater than zero.');
+    let qty = 0;
+    if (args.adjustmentType !== 'set_condition') {
+      const check = validatePositiveUnitQuantity(args.quantity, inv.unit, 'Adjustment quantity');
+      if (!check.valid) {
+        throw new ConvexError(check.error || 'Adjustment quantity must be greater than zero.');
+      }
+      qty = check.normalized;
     }
 
     let deltaAvail = 0;
@@ -1096,13 +1117,16 @@ export const recordStockAdjustment = mutation({
     let nextAvail = inv.availableQuantity;
     let nextDamaged = inv.damagedQuantity;
     let nextCondition: ResourceCondition = args.operationalCondition ?? inv.operationalCondition;
-    let txType: 'stock_addition' | 'adjustment' | 'damage_loss' = 'adjustment';
+    let txType: 'stock_addition' | 'adjustment' | 'damage_loss' | 'escalation_restock' = 'adjustment';
 
     if (args.adjustmentType === 'add') {
       deltaAvail = qty;
       nextAvail += qty;
       nextTotal += qty;
-      txType = 'stock_addition';
+      txType = args.associatedEscalationId ? 'escalation_restock' : 'stock_addition';
+      if (inv.operationalCondition === 'damaged' || inv.operationalCondition === 'lost') {
+        nextCondition = args.operationalCondition ?? 'operational';
+      }
     } else if (args.adjustmentType === 'deduct') {
       if (qty > inv.availableQuantity) {
         throw new ConvexError(
@@ -1134,6 +1158,13 @@ export const recordStockAdjustment = mutation({
       user._id
     );
 
+    if (args.storageLocation?.trim() && args.storageLocation.trim() !== inv.storageLocation) {
+      await ctx.db.patch(inv._id, { storageLocation: args.storageLocation.trim() });
+    }
+
+    const refSuffix = args.replenishmentReference?.trim()
+      ? ` [Ref: ${args.replenishmentReference.trim()}]`
+      : '';
     await recordInventoryLedgerEntry(ctx, {
       idempotencyKey: args.idempotencyKey,
       city: inv.city,
@@ -1154,11 +1185,104 @@ export const recordStockAdjustment = mutation({
       balanceAfterAvailable: bal.availableQuantity,
       balanceAfterReserved: bal.reservedQuantity,
       balanceAfterIssued: bal.issuedQuantity,
-      reason,
+      reason: `${reason}${refSuffix}`,
       performedByUserId: user._id,
       performerRole: 'city_admin',
       performerName: cityAdmin.fullName || user.fullName || 'City Admin',
     });
+
+    const now = Date.now();
+    const adminName = cityAdmin.fullName || user.fullName || 'City Admin';
+
+    // When stock is replenished, notify Unit Officers managing requests waiting for this resource!
+    // Never auto-reserve or auto-issue without explicit Unit Officer authorization.
+    if (args.adjustmentType === 'add' && qty > 0) {
+      const cityRequests = await ctx.db
+        .query('resourceRequests')
+        .withIndex('by_city', (q: any) => q.eq('city', inv.city))
+        .collect();
+      const waitingRequests = cityRequests.filter(
+        (r: any) =>
+          !['completed', 'cancelled', 'rejected'].includes(r.status) &&
+          (r.items ?? []).some(
+            (i: any) =>
+              (String(i.inventoryId ?? '') === String(inv._id) ||
+                String(i.alternativeInventoryId ?? '') === String(inv._id)) &&
+              computeLineItemQuantities(i).remainingUnapprovedQuantity > 0
+          )
+      );
+
+      const notifiedUoIds = new Set<string>();
+      for (const wr of waitingRequests) {
+        if (wr.unitOfficerUserId && !notifiedUoIds.has(String(wr.unitOfficerUserId))) {
+          notifiedUoIds.add(String(wr.unitOfficerUserId));
+          await sendResourceNotification(ctx, {
+            userId: String(wr.unitOfficerUserId),
+            issueId: wr.issueId,
+            resourceRequestId: wr._id,
+            resourceEscalationId: args.associatedEscalationId ?? wr.escalatedShortageId,
+            title: 'Inventory Replenished — Stock Available',
+            message: `${adminName} added +${qty} ${getUnitLabel(inv.unit)} of ${inv.resourceName} (now ${bal.availableQuantity} available). Review request #${wr.requestCode} to approve remaining requirement.`,
+            type: 'resource_availability_restored',
+            dedupeKey: `restock_uo_${inv._id}_${wr._id}_${bal.availableQuantity}_${args.idempotencyKey ?? now}`,
+          });
+        }
+      }
+
+      if (args.associatedEscalationId) {
+        const linkedEsc = await ctx.db.get(args.associatedEscalationId);
+        if (
+          linkedEsc &&
+          normalizeCityKey(linkedEsc.city) === normalizeCityKey(inv.city) &&
+          isActiveShortageEscalationStatus(linkedEsc.status)
+        ) {
+          const prevAddressed = linkedEsc.addressedQuantity ?? 0;
+          const nextAddressed = Math.min(linkedEsc.shortfallQuantity, prevAddressed + qty);
+          const fullyAddressed = nextAddressed >= linkedEsc.shortfallQuantity;
+          const nextEscStatus: ShortageEscalationStatus = fullyAddressed
+            ? 'resolved'
+            : 'partially_addressed';
+
+          await ctx.db.patch(linkedEsc._id, {
+            addressedQuantity: nextAddressed,
+            status: nextEscStatus,
+            resolutionType: fullyAddressed ? 'replenished' : 'partially_addressed',
+            resolutionNotes: `${reason}${refSuffix}`,
+            replenishmentReference: args.replenishmentReference?.trim() || linkedEsc.replenishmentReference,
+            resolvedByUserId: fullyAddressed ? user._id : linkedEsc.resolvedByUserId,
+            resolvedAt: fullyAddressed ? now : linkedEsc.resolvedAt,
+            reviewHistory: [
+              ...(linkedEsc.reviewHistory ?? []).slice(-49),
+              {
+                action: fullyAddressed ? 'replenished_and_resolved' : 'partially_replenished',
+                previousStatus: linkedEsc.status,
+                newStatus: nextEscStatus,
+                actorUserId: user._id,
+                actorName: adminName,
+                actorRole: 'city_admin',
+                note: `+${qty} ${getUnitLabel(inv.unit)} replenished${refSuffix}: ${reason}`,
+                addressedDelta: qty,
+                timestamp: now,
+              },
+            ],
+            updatedAt: now,
+          });
+
+          await sendResourceNotification(ctx, {
+            userId: String(linkedEsc.escalatedByUserId),
+            issueId: linkedEsc.affectedIssueIds[0],
+            resourceRequestId: linkedEsc.requestId,
+            resourceEscalationId: linkedEsc._id,
+            title: fullyAddressed
+              ? 'Shortage Replenished & Resolved'
+              : 'Shortage Partially Addressed',
+            message: `${adminName} replenished +${qty} ${getUnitLabel(inv.unit)} for escalation #${linkedEsc.escalationCode} (${inv.resourceName}).`,
+            type: 'resource_availability_restored',
+            dedupeKey: `esc_restock_${linkedEsc._id}_${nextEscStatus}_${nextAddressed}`,
+          });
+        }
+      }
+    }
 
     await createAuditLog(ctx, {
       performedByUserId: user._id,
@@ -1171,7 +1295,7 @@ export const recordStockAdjustment = mutation({
       department: inv.department,
       oldValue: { available: inv.availableQuantity, condition: inv.operationalCondition },
       newValue: { available: bal.availableQuantity, condition: nextCondition },
-      reason,
+      reason: `${reason}${refSuffix}`,
       source: 'web',
     });
 
@@ -1256,6 +1380,41 @@ export const getCityResourceRequestsForAdmin = query({
   },
 });
 
+async function notifyEscalationStakeholders(
+  ctx: any,
+  esc: any,
+  params: { title: string; message: string; type: string; dedupeKey: string }
+) {
+  await sendResourceNotification(ctx, {
+    userId: String(esc.escalatedByUserId),
+    issueId: esc.affectedIssueIds?.[0],
+    resourceRequestId: esc.requestId,
+    resourceEscalationId: esc._id,
+    title: params.title,
+    message: params.message,
+    type: params.type,
+    dedupeKey: `uo_${params.dedupeKey}`,
+  });
+
+  const foUsersNotified = new Set<string>();
+  for (const foId of esc.affectedFieldOfficerIds ?? []) {
+    const fo: any = await ctx.db.get(foId as Id<'fieldOfficers'>);
+    if (fo?.userId && !foUsersNotified.has(String(fo.userId))) {
+      foUsersNotified.add(String(fo.userId));
+      await sendResourceNotification(ctx, {
+        userId: String(fo.userId),
+        issueId: esc.affectedIssueIds?.[0],
+        resourceRequestId: esc.requestId,
+        resourceEscalationId: esc._id,
+        title: params.title,
+        message: params.message,
+        type: params.type,
+        dedupeKey: `fo_${String(fo.userId)}_${params.dedupeKey}`,
+      });
+    }
+  }
+}
+
 export const getCityShortageEscalations = query({
   args: {
     userId: v.id('users'),
@@ -1267,16 +1426,711 @@ export const getCityShortageEscalations = query({
     let escalations = scope.city
       ? await ctx.db
           .query('resourceShortageEscalations')
-          .withIndex('by_city_status', (q: any) =>
-            args.status ? q.eq('city', scope.city).eq('status', args.status) : q.eq('city', scope.city)
-          )
+          .withIndex('by_city_status', (q: any) => q.eq('city', scope.city))
           .collect()
       : await ctx.db.query('resourceShortageEscalations').collect();
 
-    if (args.status && !scope.city) {
-      escalations = escalations.filter((e: any) => e.status === args.status);
+    if (args.status) {
+      const targetNorm = normalizeShortageEscalationStatus(args.status);
+      escalations = escalations.filter(
+        (e: any) =>
+          e.status === args.status || normalizeShortageEscalationStatus(e.status) === targetNorm
+      );
     }
-    return escalations.sort((a: any, b: any) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+
+    escalations.sort((a: any, b: any) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0));
+
+    return await Promise.all(
+      escalations.map(async (e: any) => {
+        const primaryIssue: any = e.affectedIssueIds?.[0]
+          ? await ctx.db.get(e.affectedIssueIds[0] as Id<'issues'>)
+          : null;
+        const reqDoc: any = e.requestId ? await ctx.db.get(e.requestId as Id<'resourceRequests'>) : null;
+        const foDoc: any = e.affectedFieldOfficerIds?.[0]
+          ? await ctx.db.get(e.affectedFieldOfficerIds[0] as Id<'fieldOfficers'>)
+          : null;
+        const normStatus = normalizeShortageEscalationStatus(e.status);
+        return {
+          ...e,
+          normalizedStatus: normStatus,
+          statusLabel: getShortageEscalationStatusLabel(normStatus),
+          issueTitle: primaryIssue?.title ?? `Issue #${e.affectedIssueCodes?.[0] ?? ''}`,
+          issueCategory: primaryIssue?.category ?? e.department,
+          issuePriority: primaryIssue?.priority ?? e.priority,
+          issueSlaDeadline: e.slaDeadline ?? primaryIssue?.slaDeadline ?? null,
+          issueSlaBreached: Boolean(primaryIssue?.slaBreached),
+          fieldOfficerName: foDoc?.fullName ?? 'Assigned Field Officer',
+          requestCode: reqDoc?.requestCode ?? null,
+          requestStatus: reqDoc?.status ?? null,
+          requiredByDate: e.requiredByDate ?? reqDoc?.requiredByDate ?? null,
+        };
+      })
+    );
+  },
+});
+
+export const updateShortageEscalation = mutation({
+  args: {
+    userId: v.id('users'),
+    escalationId: v.id('resourceShortageEscalations'),
+    action: v.union(
+      v.literal('submit_draft'),
+      v.literal('acknowledge'),
+      v.literal('mark_replenishment_pending'),
+      v.literal('add_comment'),
+      v.literal('propose_alternative'),
+      v.literal('partial_replenishment'),
+      v.literal('stock_transfer'),
+      v.literal('confirm_external_sourcing'),
+      v.literal('reject'),
+      v.literal('cancel')
+    ),
+    note: v.optional(v.string()),
+    replenishQuantity: v.optional(v.number()),
+    replenishmentReference: v.optional(v.string()),
+    alternativeInventoryId: v.optional(v.id('resourceInventory')),
+    externalSourceDetails: v.optional(v.string()),
+    externalConfirmedQuantity: v.optional(v.number()),
+    targetItemName: v.optional(v.string()),
+    idempotencyKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const user = await resolveAuthenticatedUser(ctx, args.userId);
+    const esc = await ctx.db.get(args.escalationId);
+    if (!esc) throw new ConvexError('Resource shortage escalation not found.');
+
+    let actorName = user.fullName || user.name || 'Officer';
+    let actorRole = user.role;
+    if (user.role === 'city_admin') {
+      const { profile: cityAdmin } = await resolveAuthenticatedCityAdmin(ctx, args.userId);
+      if (normalizeCityKey(esc.city) !== normalizeCityKey(cityAdmin.city)) {
+        throw new ConvexError('Unauthorized: escalation belongs to another city.');
+      }
+      actorName = cityAdmin.fullName || actorName;
+    } else if (user.role === 'unit_officer') {
+      const { officer } = await resolveApprovedUnitOfficer(ctx, args.userId);
+      if (normalizeCityKey(esc.city) !== normalizeCityKey(officer.city)) {
+        throw new ConvexError('Unauthorized: escalation belongs to another city.');
+      }
+      if (!['submit_draft', 'add_comment', 'cancel'].includes(args.action)) {
+        throw new ConvexError('Only City Admin can perform replenishment or sourcing resolution actions.');
+      }
+      actorName = officer.fullName || actorName;
+    } else {
+      throw new ConvexError('Unauthorized role for shortage escalation action.');
+    }
+
+    const currNorm = normalizeShortageEscalationStatus(esc.status);
+    if (['resolved', 'rejected', 'cancelled', 'dismissed'].includes(currNorm) && args.action !== 'add_comment') {
+      throw new ConvexError(`Shortage escalation is already ${getShortageEscalationStatusLabel(currNorm)}.`);
+    }
+
+    const note = (args.note ?? '').trim();
+    const now = Date.now();
+    const existingComments = Array.isArray(esc.comments) ? esc.comments : [];
+    const existingHistory = Array.isArray(esc.reviewHistory) ? esc.reviewHistory : [];
+    const existingItems = Array.isArray(esc.items) ? esc.items : [];
+
+    if (args.action === 'add_comment') {
+      if (note.length < 3) throw new ConvexError('Comment must be at least 3 characters.');
+      const nextComments = [
+        ...existingComments.slice(-49),
+        {
+          commentId: `cmt_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          authorUserId: user._id,
+          authorName: actorName,
+          authorRole: actorRole,
+          message: note,
+          createdAt: now,
+        },
+      ];
+      await ctx.db.patch(esc._id, {
+        comments: nextComments,
+        reviewHistory: [
+          ...existingHistory.slice(-49),
+          {
+            action: 'comment_added',
+            previousStatus: currNorm,
+            newStatus: currNorm,
+            actorUserId: user._id,
+            actorName,
+            actorRole,
+            note,
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
+      await notifyEscalationStakeholders(ctx, esc, {
+        title: `Update on Shortage #${esc.escalationCode}`,
+        message: `${actorName} commented: ${note}`,
+        type: 'resource_shortage_escalated',
+        dedupeKey: `cmt_${esc._id}_${now}`,
+      });
+      return { success: true, status: currNorm };
+    }
+
+    if (args.action === 'submit_draft') {
+      if (currNorm !== 'draft') throw new ConvexError('Only draft escalations can be submitted.');
+      await ctx.db.patch(esc._id, {
+        status: 'escalated_to_city_admin',
+        reviewHistory: [
+          ...existingHistory.slice(-49),
+          {
+            action: 'escalated_to_city_admin',
+            previousStatus: 'draft',
+            newStatus: 'escalated_to_city_admin',
+            actorUserId: user._id,
+            actorName,
+            actorRole,
+            note: note || esc.shortageExplanation,
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
+      return { success: true, status: 'escalated_to_city_admin' };
+    }
+
+    if (args.action === 'acknowledge' || args.action === 'mark_replenishment_pending') {
+      // Viewing / acknowledging NEVER marks resolved!
+      const nextStatus: ShortageEscalationStatus =
+        args.action === 'acknowledge' ? 'under_review' : 'replenishment_pending';
+      if (!canTransitionShortageEscalationStatus(currNorm, nextStatus)) {
+        throw new ConvexError(`Cannot transition escalation from ${currNorm} to ${nextStatus}.`);
+      }
+      const nextComments = note
+        ? [
+            ...existingComments.slice(-49),
+            {
+              commentId: `cmt_${now}_${Math.random().toString(36).slice(2, 6)}`,
+              authorUserId: user._id,
+              authorName: actorName,
+              authorRole: actorRole,
+              message: note,
+              createdAt: now,
+            },
+          ]
+        : existingComments;
+
+      await ctx.db.patch(esc._id, {
+        status: nextStatus,
+        comments: nextComments,
+        reviewHistory: [
+          ...existingHistory.slice(-49),
+          {
+            action: args.action,
+            previousStatus: currNorm,
+            newStatus: nextStatus,
+            actorUserId: user._id,
+            actorName,
+            actorRole,
+            note: note || getShortageEscalationStatusLabel(nextStatus),
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
+      await notifyEscalationStakeholders(ctx, esc, {
+        title: `Shortage #${esc.escalationCode} — ${getShortageEscalationStatusLabel(nextStatus)}`,
+        message: note || `${actorName} marked shortage #${esc.escalationCode} (${esc.resourceName}) as ${getShortageEscalationStatusLabel(nextStatus)}.`,
+        type: 'resource_shortage_escalated',
+        dedupeKey: `esc_ack_${esc._id}_${nextStatus}`,
+      });
+      return { success: true, status: nextStatus };
+    }
+
+    if (args.action === 'propose_alternative') {
+      if (!args.alternativeInventoryId) {
+        throw new ConvexError('Select a valid substitute inventory item to propose.');
+      }
+      const altInv: any = await ctx.db.get(args.alternativeInventoryId);
+      if (!altInv || altInv.isArchived || normalizeCityKey(altInv.city) !== normalizeCityKey(esc.city)) {
+        throw new ConvexError('Alternative resource must be an active inventory SKU in the same city.');
+      }
+      if (note.length < 5) {
+        throw new ConvexError('Provide operational notes (min 5 chars) when proposing an alternative resource.');
+      }
+
+      const nextItems = existingItems.map((it: any) =>
+        !args.targetItemName || it.resourceName.toLowerCase() === args.targetItemName.toLowerCase()
+          ? {
+              ...it,
+              alternativeInventoryId: altInv._id,
+              alternativeResourceName: altInv.resourceName,
+              itemStatus: 'alternative_proposed',
+            }
+          : it
+      );
+
+      await ctx.db.patch(esc._id, {
+        status: 'alternative_proposed',
+        alternativeInventoryId: altInv._id,
+        alternativeResourceName: altInv.resourceName,
+        alternativeProposedByUserId: user._id,
+        alternativeProposedAt: now,
+        alternativeAcceptedByUo: undefined,
+        items: nextItems.length > 0 ? nextItems : undefined,
+        resolutionNotes: note,
+        reviewHistory: [
+          ...existingHistory.slice(-49),
+          {
+            action: 'alternative_proposed',
+            previousStatus: currNorm,
+            newStatus: 'alternative_proposed',
+            actorUserId: user._id,
+            actorName,
+            actorRole,
+            note: `Proposed alternative ${altInv.resourceName} (${altInv.availableQuantity} ${getUnitLabel(altInv.unit)} avail): ${note}`,
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
+
+      if (esc.requestId) {
+        const req = await ctx.db.get(esc.requestId);
+        if (req) {
+          const targetNameLower = (args.targetItemName || esc.resourceName).toLowerCase();
+          const updatedReqItems = (req.items ?? []).map((item: any) =>
+            item.resourceName.toLowerCase() === targetNameLower ||
+            (esc.inventoryId && String(item.inventoryId ?? '') === String(esc.inventoryId))
+              ? {
+                  ...item,
+                  originalRequestedResourceName: item.originalRequestedResourceName ?? item.resourceName,
+                  alternativeInventoryId: altInv._id,
+                  alternativeResourceName: altInv.resourceName,
+                  alternativeProposalStatus: 'pending_uo_acceptance' as const,
+                }
+              : item
+          );
+          await ctx.db.patch(req._id, {
+            items: updatedReqItems,
+            history: [
+              ...(req.history ?? []).slice(-49),
+              {
+                action: 'alternative_resource_proposed',
+                actorUserId: user._id,
+                actorName,
+                actorRole: 'city_admin',
+                note: `Proposed ${altInv.resourceName} as substitute for ${esc.resourceName}: ${note}`,
+                timestamp: now,
+              },
+            ],
+            updatedAt: now,
+          });
+        }
+      }
+
+      await notifyEscalationStakeholders(ctx, esc, {
+        title: `Alternative Resource Proposed (#${esc.escalationCode})`,
+        message: `${actorName} proposed ${altInv.resourceName} (${altInv.availableQuantity} ${getUnitLabel(altInv.unit)} avail) for ${esc.resourceName}. Unit Officer review required.`,
+        type: 'alternative_resource_proposed',
+        dedupeKey: `alt_prop_${esc._id}_${altInv._id}`,
+      });
+      return { success: true, status: 'alternative_proposed' };
+    }
+
+    if (args.action === 'confirm_external_sourcing') {
+      const sourceDetails = (args.externalSourceDetails ?? '').trim();
+      if (sourceDetails.length < 2) {
+        throw new ConvexError('Enter external supplier / hiring / contract source details.');
+      }
+      if (note.length < 5) {
+        throw new ConvexError('Enter sourcing confirmation notes (min 5 characters).');
+      }
+      const prevAddressed = esc.addressedQuantity ?? 0;
+      const remainingShortfall = Math.max(1, esc.shortfallQuantity - prevAddressed);
+      const extQtyCheck = validatePositiveUnitQuantity(
+        args.externalConfirmedQuantity ?? remainingShortfall,
+        esc.unit,
+        'External confirmed quantity'
+      );
+      if (!extQtyCheck.valid) throw new ConvexError(extQtyCheck.error || 'Invalid external quantity.');
+
+      const confQty = extQtyCheck.normalized;
+      const nextAddressed = Math.min(esc.shortfallQuantity, prevAddressed + confQty);
+      const fullyAddressed = nextAddressed >= esc.shortfallQuantity;
+      const nextStatus: ShortageEscalationStatus = fullyAddressed ? 'resolved' : 'partially_addressed';
+
+      const nextItems = existingItems.map((it: any) =>
+        !args.targetItemName || it.resourceName.toLowerCase() === args.targetItemName.toLowerCase()
+          ? {
+              ...it,
+              addressedQuantity: Math.min(it.shortfallQuantity, (it.addressedQuantity ?? 0) + confQty),
+              externalConfirmedQuantity: (it.externalConfirmedQuantity ?? 0) + confQty,
+              externalSourceDetails: sourceDetails,
+              itemStatus:
+                (it.addressedQuantity ?? 0) + confQty >= it.shortfallQuantity
+                  ? 'resolved'
+                  : 'partially_addressed',
+            }
+          : it
+      );
+
+      await ctx.db.patch(esc._id, {
+        status: nextStatus,
+        addressedQuantity: nextAddressed,
+        externalSourceDetails: sourceDetails,
+        externalConfirmedQuantity: (esc.externalConfirmedQuantity ?? 0) + confQty,
+        resolutionType: fullyAddressed ? 'external_intervention' : 'partially_addressed',
+        resolutionNotes: note,
+        items: nextItems.length > 0 ? nextItems : undefined,
+        resolvedByUserId: fullyAddressed ? user._id : esc.resolvedByUserId,
+        resolvedAt: fullyAddressed ? now : esc.resolvedAt,
+        reviewHistory: [
+          ...existingHistory.slice(-49),
+          {
+            action: 'external_sourcing_confirmed',
+            previousStatus: currNorm,
+            newStatus: nextStatus,
+            actorUserId: user._id,
+            actorName,
+            actorRole,
+            note: `Confirmed ${confQty} ${getUnitLabel(esc.unit)} via ${sourceDetails}: ${note}`,
+            addressedDelta: confQty,
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
+
+      // Confirm external supply on the associated request line item WITHOUT altering municipal warehouse inventory!
+      if (esc.requestId) {
+        const req = await ctx.db.get(esc.requestId);
+        if (req) {
+          const targetLower = (args.targetItemName || esc.resourceName).toLowerCase();
+          const updatedReqItems = (req.items ?? []).map((item: any) =>
+            item.resourceName.toLowerCase() === targetLower
+              ? {
+                  ...item,
+                  sourceType: 'externally_sourced' as const,
+                  externalSourcingStatus: 'confirmed' as const,
+                  confirmedExternalQuantity: Math.min(
+                    item.requestedQuantity,
+                    (item.confirmedExternalQuantity ?? 0) + confQty
+                  ),
+                  externalVendorOrSource: sourceDetails,
+                  externalSourcingNotes: note,
+                  sourcingConfirmedByUserId: user._id,
+                  sourcingConfirmedByName: actorName,
+                  sourcingConfirmedAt: now,
+                  customReviewStatus: item.isCustomRequest ? ('linked' as const) : item.customReviewStatus,
+                }
+              : item
+          );
+          await ctx.db.patch(req._id, {
+            items: updatedReqItems,
+            history: [
+              ...(req.history ?? []).slice(-49),
+              {
+                action: 'external_sourcing_confirmed',
+                actorUserId: user._id,
+                actorName,
+                actorRole: 'city_admin',
+                note: `Confirmed ${confQty} ${getUnitLabel(esc.unit)} external supply (${sourceDetails})`,
+                timestamp: now,
+              },
+            ],
+            updatedAt: now,
+          });
+        }
+      }
+
+      await notifyEscalationStakeholders(ctx, esc, {
+        title: fullyAddressed
+          ? `External Sourcing Confirmed (#${esc.escalationCode})`
+          : `Partial External Supply Confirmed (#${esc.escalationCode})`,
+        message: `${actorName} confirmed ${confQty} ${getUnitLabel(esc.unit)} of ${esc.resourceName} via ${sourceDetails}.`,
+        type: 'external_sourcing_confirmed',
+        dedupeKey: `ext_conf_${esc._id}_${nextAddressed}`,
+      });
+      return { success: true, status: nextStatus, addressedQuantity: nextAddressed };
+    }
+
+    if (args.action === 'partial_replenishment' || args.action === 'stock_transfer') {
+      if (note.length < 5) {
+        throw new ConvexError('Enter replenishment notes (min 5 characters).');
+      }
+      const prevAddressed = esc.addressedQuantity ?? 0;
+      const qtyCheck = validatePositiveUnitQuantity(
+        args.replenishQuantity ?? Math.max(1, esc.shortfallQuantity - prevAddressed),
+        esc.unit,
+        'Replenishment quantity'
+      );
+      if (!qtyCheck.valid) throw new ConvexError(qtyCheck.error || 'Invalid quantity.');
+      const addQty = qtyCheck.normalized;
+
+      if (esc.inventoryId) {
+        const inv = await ctx.db.get(esc.inventoryId);
+        if (!inv || normalizeCityKey(inv.city) !== normalizeCityKey(esc.city)) {
+          throw new ConvexError('Linked city inventory item not found.');
+        }
+        const bal = await applyInventoryBalances(
+          ctx,
+          inv,
+          {
+            totalStock: inv.totalStock + addQty,
+            availableQuantity: inv.availableQuantity + addQty,
+            operationalCondition: 'operational',
+          },
+          user._id
+        );
+        await recordInventoryLedgerEntry(ctx, {
+          idempotencyKey: args.idempotencyKey || `esc_part_${esc._id}_${now}`,
+          city: inv.city,
+          department: inv.department,
+          inventoryId: inv._id,
+          catalogueId: inv.catalogueId,
+          requestId: esc.requestId,
+          resourceName: inv.resourceName,
+          resourceCode: inv.resourceCode,
+          resourceType: inv.resourceType,
+          unit: inv.unit,
+          transactionType: args.action === 'stock_transfer' ? 'transfer' : 'escalation_restock',
+          quantityMoved: addQty,
+          quantityDeltaAvailable: addQty,
+          quantityDeltaReserved: 0,
+          quantityDeltaIssued: 0,
+          quantityDeltaConsumed: 0,
+          quantityDeltaDamaged: 0,
+          balanceAfterAvailable: bal.availableQuantity,
+          balanceAfterReserved: bal.reservedQuantity,
+          balanceAfterIssued: bal.issuedQuantity,
+          reason: `${note}${args.replenishmentReference ? ` [Ref: ${args.replenishmentReference}]` : ''}`,
+          performedByUserId: user._id,
+          performerRole: 'city_admin',
+          performerName: actorName,
+        });
+      }
+
+      const nextAddressed = Math.min(esc.shortfallQuantity, prevAddressed + addQty);
+      const fullyAddressed = nextAddressed >= esc.shortfallQuantity;
+      const nextStatus: ShortageEscalationStatus = fullyAddressed ? 'resolved' : 'partially_addressed';
+
+      const nextItems = existingItems.map((it: any) =>
+        !args.targetItemName || it.resourceName.toLowerCase() === args.targetItemName.toLowerCase()
+          ? {
+              ...it,
+              addressedQuantity: Math.min(it.shortfallQuantity, (it.addressedQuantity ?? 0) + addQty),
+              itemStatus:
+                (it.addressedQuantity ?? 0) + addQty >= it.shortfallQuantity
+                  ? 'resolved'
+                  : 'partially_addressed',
+            }
+          : it
+      );
+
+      await ctx.db.patch(esc._id, {
+        status: nextStatus,
+        addressedQuantity: nextAddressed,
+        replenishmentReference: args.replenishmentReference?.trim() || esc.replenishmentReference,
+        resolutionType: fullyAddressed
+          ? args.action === 'stock_transfer'
+            ? 'stock_transfer'
+            : 'replenished'
+          : 'partially_addressed',
+        resolutionNotes: note,
+        items: nextItems.length > 0 ? nextItems : undefined,
+        resolvedByUserId: fullyAddressed ? user._id : esc.resolvedByUserId,
+        resolvedAt: fullyAddressed ? now : esc.resolvedAt,
+        reviewHistory: [
+          ...existingHistory.slice(-49),
+          {
+            action: args.action,
+            previousStatus: currNorm,
+            newStatus: nextStatus,
+            actorUserId: user._id,
+            actorName,
+            actorRole,
+            note: `+${addQty} ${getUnitLabel(esc.unit)}: ${note}`,
+            addressedDelta: addQty,
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
+
+      await notifyEscalationStakeholders(ctx, esc, {
+        title: fullyAddressed
+          ? `Stock Replenished (#${esc.escalationCode})`
+          : `Partial Stock Replenished (#${esc.escalationCode})`,
+        message: `${actorName} added +${addQty} ${getUnitLabel(esc.unit)} for ${esc.resourceName}. (${nextAddressed}/${esc.shortfallQuantity} addressed — Unit Officer authorization needed to approve/reserve).`,
+        type: 'resource_availability_restored',
+        dedupeKey: `esc_part_notif_${esc._id}_${nextAddressed}`,
+      });
+      return { success: true, status: nextStatus, addressedQuantity: nextAddressed };
+    }
+
+    // reject or cancel
+    if (note.length < 5) {
+      throw new ConvexError(`A clear reason (min 5 characters) is required to ${args.action} this escalation.`);
+    }
+    const nextStatus: ShortageEscalationStatus = args.action === 'reject' ? 'rejected' : 'cancelled';
+    await ctx.db.patch(esc._id, {
+      status: nextStatus,
+      resolutionType: nextStatus,
+      resolutionNotes: note,
+      resolvedByUserId: user._id,
+      resolvedAt: now,
+      reviewHistory: [
+        ...existingHistory.slice(-49),
+        {
+          action: `escalation_${nextStatus}`,
+          previousStatus: currNorm,
+          newStatus: nextStatus,
+          actorUserId: user._id,
+          actorName,
+          actorRole,
+          note,
+          timestamp: now,
+        },
+      ],
+      updatedAt: now,
+    });
+    await notifyEscalationStakeholders(ctx, esc, {
+      title: `Shortage Escalation ${nextStatus === 'rejected' ? 'Rejected' : 'Cancelled'}`,
+      message: `${actorName} ${nextStatus} shortage #${esc.escalationCode} (${esc.resourceName}): ${note}`,
+      type: 'resource_shortage_escalated',
+      dedupeKey: `esc_${nextStatus}_${esc._id}`,
+    });
+    return { success: true, status: nextStatus };
+  },
+});
+
+export const respondToEscalationAlternative = mutation({
+  args: {
+    userId: v.id('users'),
+    escalationId: v.id('resourceShortageEscalations'),
+    decision: v.union(v.literal('accept'), v.literal('decline')),
+    notes: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const { user, officer: unitOfficer } = await resolveApprovedUnitOfficer(ctx, args.userId);
+    const esc = await ctx.db.get(args.escalationId);
+    if (!esc) throw new ConvexError('Shortage escalation not found.');
+    if (normalizeCityKey(esc.city) !== normalizeCityKey(unitOfficer.city)) {
+      throw new ConvexError('Unauthorized: escalation belongs to another city.');
+    }
+    if (normalizeShortageEscalationStatus(esc.status) !== 'alternative_proposed' || !esc.alternativeInventoryId) {
+      throw new ConvexError('No pending alternative resource proposal on this escalation.');
+    }
+
+    const altInv: any = await ctx.db.get(esc.alternativeInventoryId);
+    if (!altInv || altInv.isArchived) {
+      throw new ConvexError('Proposed alternative inventory item is no longer available.');
+    }
+
+    const uoName = unitOfficer.fullName || user.fullName || 'Unit Officer';
+    const note = (args.notes ?? '').trim();
+    const now = Date.now();
+    const existingHistory = Array.isArray(esc.reviewHistory) ? esc.reviewHistory : [];
+
+    if (args.decision === 'accept') {
+      await ctx.db.patch(esc._id, {
+        status: 'resolved',
+        resolutionType: 'alternative_approved',
+        alternativeAcceptedByUo: true,
+        alternativeRespondedAt: now,
+        addressedQuantity: esc.shortfallQuantity,
+        resolvedByUserId: user._id,
+        resolvedAt: now,
+        reviewHistory: [
+          ...existingHistory.slice(-49),
+          {
+            action: 'alternative_accepted_by_uo',
+            previousStatus: 'alternative_proposed',
+            newStatus: 'resolved',
+            actorUserId: user._id,
+            actorName: uoName,
+            actorRole: 'unit_officer',
+            note: note || `Accepted substitute ${altInv.resourceName}`,
+            addressedDelta: esc.shortfallQuantity,
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
+
+      if (esc.requestId) {
+        const req = await ctx.db.get(esc.requestId);
+        if (req) {
+          const updatedItems = (req.items ?? []).map((item: any) =>
+            String(item.alternativeInventoryId ?? '') === String(altInv._id) ||
+            item.resourceName.toLowerCase() === esc.resourceName.toLowerCase()
+              ? {
+                  ...item,
+                  originalRequestedResourceName: item.originalRequestedResourceName ?? item.resourceName,
+                  inventoryId: altInv._id,
+                  catalogueId: altInv.catalogueId ?? item.catalogueId,
+                  resourceCode: altInv.resourceCode,
+                  alternativeInventoryId: altInv._id,
+                  alternativeResourceName: altInv.resourceName,
+                  sourceType: 'alternative_linked' as const,
+                  alternativeProposalStatus: 'accepted' as const,
+                  customReviewStatus: item.isCustomRequest ? ('linked' as const) : item.customReviewStatus,
+                }
+              : item
+          );
+          await ctx.db.patch(req._id, {
+            items: updatedItems,
+            hasShortageEscalation: false,
+            history: [
+              ...(req.history ?? []).slice(-49),
+              {
+                action: 'alternative_accepted',
+                actorUserId: user._id,
+                actorName: uoName,
+                actorRole: 'unit_officer',
+                note: `Accepted ${altInv.resourceName} as substitute for ${esc.resourceName}`,
+                timestamp: now,
+              },
+            ],
+            updatedAt: now,
+          });
+        }
+      }
+
+      return { success: true, status: 'resolved', alternativeResourceName: altInv.resourceName };
+    }
+
+    if (note.length < 5) {
+      throw new ConvexError('Explain (min 5 chars) why the proposed alternative cannot be used.');
+    }
+
+    await ctx.db.patch(esc._id, {
+      status: 'under_review',
+      alternativeAcceptedByUo: false,
+      alternativeRespondedAt: now,
+      reviewHistory: [
+        ...existingHistory.slice(-49),
+        {
+          action: 'alternative_declined_by_uo',
+          previousStatus: 'alternative_proposed',
+          newStatus: 'under_review',
+          actorUserId: user._id,
+          actorName: uoName,
+          actorRole: 'unit_officer',
+          note,
+          timestamp: now,
+        },
+      ],
+      updatedAt: now,
+    });
+
+    if (esc.requestId) {
+      const req = await ctx.db.get(esc.requestId);
+      if (req) {
+        const updatedItems = (req.items ?? []).map((item: any) =>
+          String(item.alternativeInventoryId ?? '') === String(altInv._id)
+            ? { ...item, alternativeProposalStatus: 'rejected' as const }
+            : item
+        );
+        await ctx.db.patch(req._id, { items: updatedItems, updatedAt: now });
+      }
+    }
+
+    return { success: true, status: 'under_review' };
   },
 });
 
@@ -1289,10 +2143,16 @@ export const resolveResourceShortageEscalation = mutation({
       v.literal('stock_transfer'),
       v.literal('alternative_approved'),
       v.literal('external_intervention'),
+      v.literal('partially_addressed'),
+      v.literal('rejected'),
+      v.literal('cancelled'),
       v.literal('dismissed')
     ),
     replenishQuantity: v.optional(v.number()),
+    replenishmentReference: v.optional(v.string()),
     alternativeInventoryId: v.optional(v.id('resourceInventory')),
+    externalSourceDetails: v.optional(v.string()),
+    externalConfirmedQuantity: v.optional(v.number()),
     resolutionNotes: v.string(),
     idempotencyKey: v.optional(v.string()),
   },
@@ -1303,7 +2163,8 @@ export const resolveResourceShortageEscalation = mutation({
     if (normalizeCityKey(esc.city) !== normalizeCityKey(cityAdmin.city)) {
       throw new ConvexError('Unauthorized: cannot resolve escalation belonging to another city.');
     }
-    if (esc.status === 'resolved' || esc.status === 'dismissed') {
+    const currNorm = normalizeShortageEscalationStatus(esc.status);
+    if (['resolved', 'rejected', 'cancelled', 'dismissed'].includes(currNorm)) {
       throw new ConvexError('This shortage escalation has already been finalized.');
     }
     const notes = args.resolutionNotes.trim();
@@ -1312,11 +2173,19 @@ export const resolveResourceShortageEscalation = mutation({
     }
 
     const now = Date.now();
+    const adminName = cityAdmin.fullName || user.fullName || 'City Admin';
+    const prevAddressed = esc.addressedQuantity ?? 0;
+    let addedAddressed = 0;
+
     if (
-      (args.resolutionType === 'replenished' || args.resolutionType === 'stock_transfer') &&
+      (args.resolutionType === 'replenished' ||
+        args.resolutionType === 'stock_transfer' ||
+        args.resolutionType === 'partially_addressed') &&
       esc.inventoryId
     ) {
-      const addQty = Math.round(args.replenishQuantity ?? esc.shortfallQuantity);
+      const addQty = Math.round(
+        args.replenishQuantity ?? Math.max(1, esc.shortfallQuantity - prevAddressed)
+      );
       if (addQty <= 0) {
         throw new ConvexError('Replenishment quantity must be greater than zero.');
       }
@@ -1334,9 +2203,10 @@ export const resolveResourceShortageEscalation = mutation({
         },
         user._id
       );
+      addedAddressed = addQty;
 
       await recordInventoryLedgerEntry(ctx, {
-        idempotencyKey: args.idempotencyKey || `esc_res_${esc._id}`,
+        idempotencyKey: args.idempotencyKey || `esc_res_${esc._id}_${now}`,
         city: inv.city,
         department: inv.department,
         inventoryId: inv._id,
@@ -1356,11 +2226,13 @@ export const resolveResourceShortageEscalation = mutation({
         balanceAfterAvailable: bal.availableQuantity,
         balanceAfterReserved: bal.reservedQuantity,
         balanceAfterIssued: bal.issuedQuantity,
-        reason: notes,
+        reason: `${notes}${args.replenishmentReference ? ` [Ref: ${args.replenishmentReference}]` : ''}`,
         performedByUserId: user._id,
         performerRole: 'city_admin',
-        performerName: cityAdmin.fullName || user.fullName || 'City Admin',
+        performerName: adminName,
       });
+    } else if (args.resolutionType === 'replenished' || args.resolutionType === 'stock_transfer') {
+      addedAddressed = Math.round(args.replenishQuantity ?? esc.shortfallQuantity);
     }
 
     let altInv: any = null;
@@ -1371,40 +2243,114 @@ export const resolveResourceShortageEscalation = mutation({
       }
     }
 
-    const nextStatus = args.resolutionType === 'dismissed' ? 'dismissed' : 'resolved';
+    if (args.resolutionType === 'external_intervention') {
+      addedAddressed = Math.round(
+        args.externalConfirmedQuantity ?? args.replenishQuantity ?? Math.max(1, esc.shortfallQuantity - prevAddressed)
+      );
+    }
+
+    const nextAddressed =
+      args.resolutionType === 'rejected' || args.resolutionType === 'dismissed' || args.resolutionType === 'cancelled'
+        ? prevAddressed
+        : args.resolutionType === 'alternative_approved'
+          ? esc.shortfallQuantity
+          : Math.min(esc.shortfallQuantity, prevAddressed + addedAddressed);
+
+    const isPartialOutcome =
+      args.resolutionType === 'partially_addressed' ||
+      ((args.resolutionType === 'replenished' || args.resolutionType === 'stock_transfer' || args.resolutionType === 'external_intervention') &&
+        nextAddressed < esc.shortfallQuantity);
+
+    const nextStatus: ShortageEscalationStatus =
+      args.resolutionType === 'dismissed' || args.resolutionType === 'rejected'
+        ? 'rejected'
+        : args.resolutionType === 'cancelled'
+          ? 'cancelled'
+          : isPartialOutcome
+            ? 'partially_addressed'
+            : 'resolved';
+
     await ctx.db.patch(esc._id, {
       status: nextStatus,
+      addressedQuantity: nextAddressed,
       resolutionType: args.resolutionType,
       resolutionNotes: notes,
-      alternativeInventoryId: args.alternativeInventoryId,
-      resolvedByUserId: user._id,
-      resolvedAt: now,
+      replenishmentReference: args.replenishmentReference?.trim() || esc.replenishmentReference,
+      alternativeInventoryId: args.alternativeInventoryId ?? esc.alternativeInventoryId,
+      alternativeResourceName: altInv?.resourceName ?? esc.alternativeResourceName,
+      externalSourceDetails: args.externalSourceDetails?.trim() || esc.externalSourceDetails,
+      externalConfirmedQuantity:
+        args.resolutionType === 'external_intervention'
+          ? (esc.externalConfirmedQuantity ?? 0) + addedAddressed
+          : esc.externalConfirmedQuantity,
+      resolvedByUserId: nextStatus === 'resolved' || nextStatus === 'rejected' ? user._id : esc.resolvedByUserId,
+      resolvedAt: nextStatus === 'resolved' || nextStatus === 'rejected' ? now : esc.resolvedAt,
+      reviewHistory: [
+        ...(esc.reviewHistory ?? []).slice(-49),
+        {
+          action: `shortage_${nextStatus}`,
+          previousStatus: currNorm,
+          newStatus: nextStatus,
+          actorUserId: user._id,
+          actorName: adminName,
+          actorRole: 'city_admin',
+          note: `${args.resolutionType.replace(/_/g, ' ')}: ${notes}`,
+          addressedDelta: addedAddressed || undefined,
+          timestamp: now,
+        },
+      ],
       updatedAt: now,
     });
 
     if (esc.requestId) {
       const req = await ctx.db.get(esc.requestId);
       if (req) {
-        const updatedItems =
-          altInv && (req.items ?? []).length > 0
-            ? req.items.map((item: any) =>
-                item.resourceName.toLowerCase() === esc.resourceName.toLowerCase()
-                  ? {
-                      ...item,
-                      alternativeInventoryId: altInv._id,
-                      alternativeResourceName: altInv.resourceName,
-                    }
-                  : item
-              )
-            : req.items;
+        let updatedItems = req.items ?? [];
+        if (altInv) {
+          updatedItems = updatedItems.map((item: any) =>
+            item.resourceName.toLowerCase() === esc.resourceName.toLowerCase()
+              ? {
+                  ...item,
+                  originalRequestedResourceName: item.originalRequestedResourceName ?? item.resourceName,
+                  alternativeInventoryId: altInv._id,
+                  alternativeResourceName: altInv.resourceName,
+                  sourceType: 'alternative_linked' as const,
+                  alternativeProposalStatus: 'accepted' as const,
+                }
+              : item
+          );
+        } else if (args.resolutionType === 'external_intervention') {
+          updatedItems = updatedItems.map((item: any) =>
+            item.resourceName.toLowerCase() === esc.resourceName.toLowerCase()
+              ? {
+                  ...item,
+                  sourceType: 'externally_sourced' as const,
+                  externalSourcingStatus: 'confirmed' as const,
+                  confirmedExternalQuantity: Math.min(
+                    item.requestedQuantity,
+                    (item.confirmedExternalQuantity ?? 0) + addedAddressed
+                  ),
+                  externalVendorOrSource:
+                    args.externalSourceDetails?.trim() || 'City Admin External Intervention',
+                  externalSourcingNotes: notes,
+                  sourcingConfirmedByUserId: user._id,
+                  sourcingConfirmedByName: adminName,
+                  sourcingConfirmedAt: now,
+                  customReviewStatus: item.isCustomRequest ? ('linked' as const) : item.customReviewStatus,
+                }
+              : item
+          );
+        }
+
         await ctx.db.patch(req._id, {
           items: updatedItems,
+          hasShortageEscalation: nextStatus === 'partially_addressed',
           history: [
             ...(req.history ?? []).slice(-49),
             {
               action: `shortage_${nextStatus}`,
               actorUserId: user._id,
-              actorName: cityAdmin.fullName || user.fullName || 'City Admin',
+              actorName: adminName,
               actorRole: 'city_admin',
               note: `${args.resolutionType.replace(/_/g, ' ')}: ${notes}`,
               timestamp: now,
@@ -1415,14 +2361,14 @@ export const resolveResourceShortageEscalation = mutation({
       }
     }
 
-    await sendResourceNotification(ctx, {
-      userId: String(esc.escalatedByUserId),
-      issueId: esc.affectedIssueIds[0],
-      resourceRequestId: esc.requestId,
-      title: `Shortage Escalation ${nextStatus === 'resolved' ? 'Resolved' : 'Closed'}`,
+    await notifyEscalationStakeholders(ctx, esc, {
+      title: `Shortage Escalation ${getShortageEscalationStatusLabel(nextStatus)}`,
       message: `City Admin updated shortage #${esc.escalationCode} (${esc.resourceName}): ${notes}`,
-      type: 'resource_shortage_escalated',
-      dedupeKey: `esc_resolved_${esc._id}_${nextStatus}`,
+      type:
+        nextStatus === 'resolved' || nextStatus === 'partially_addressed'
+          ? 'resource_availability_restored'
+          : 'resource_shortage_escalated',
+      dedupeKey: `esc_resolved_${esc._id}_${nextStatus}_${nextAddressed}`,
     });
 
     await createAuditLog(ctx, {
@@ -1434,12 +2380,12 @@ export const resolveResourceShortageEscalation = mutation({
       affectedEntityId: esc._id,
       city: esc.city,
       department: esc.department,
-      newValue: { resolutionType: args.resolutionType, status: nextStatus },
+      newValue: { resolutionType: args.resolutionType, status: nextStatus, addressedQuantity: nextAddressed },
       reason: notes,
       source: 'web',
     });
 
-    return { success: true, status: nextStatus };
+    return { success: true, status: nextStatus, addressedQuantity: nextAddressed };
   },
 });
 
@@ -1720,12 +2666,18 @@ export const createResourceRequest = mutation({
 
     const builtItems = await Promise.all(
       args.items.map(async (raw, idx) => {
-        const qty = Math.round(raw.requestedQuantity);
-        if (!Number.isFinite(qty) || qty < RESOURCE_POLICY.MIN_QUANTITY || qty > RESOURCE_POLICY.MAX_QUANTITY) {
+        const qtyCheck = validatePositiveUnitQuantity(
+          raw.requestedQuantity,
+          raw.unit,
+          `Requested quantity for "${raw.resourceName}"`
+        );
+        if (!qtyCheck.valid) {
           throw new ConvexError(
-            `Requested quantity for "${raw.resourceName}" must be between 1 and ${RESOURCE_POLICY.MAX_QUANTITY}.`
+            qtyCheck.error ||
+              `Requested quantity for "${raw.resourceName}" must be between 1 and ${RESOURCE_POLICY.MAX_QUANTITY}.`
           );
         }
+        const qty = qtyCheck.normalized;
 
         let inv: any = null;
         if (!raw.isCustomRequest && raw.inventoryId) {
@@ -1742,14 +2694,21 @@ export const createResourceRequest = mutation({
 
         const effectiveType: ResourceType = inv?.resourceType ?? raw.resourceType;
         const returnRequired = isReusableOrFleetType(effectiveType);
+        const isCustom = Boolean(raw.isCustomRequest || !inv);
+        const displayName = inv?.resourceName ?? raw.resourceName.trim();
 
         return {
           itemId: `rli_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`,
           catalogueId: inv?.catalogueId,
           inventoryId: inv?._id,
-          isCustomRequest: Boolean(raw.isCustomRequest || !inv),
-          customReviewStatus: raw.isCustomRequest || !inv ? ('pending_review' as const) : undefined,
-          resourceName: inv?.resourceName ?? raw.resourceName.trim(),
+          isCustomRequest: isCustom,
+          customReviewStatus: isCustom ? ('pending_review' as const) : undefined,
+          sourceType: inv ? ('catalogue_linked' as const) : ('custom_awaiting_sourcing' as const),
+          externalSourcingStatus: inv
+            ? ('not_applicable' as const)
+            : ('awaiting_sourcing' as const),
+          resourceName: displayName,
+          originalRequestedResourceName: displayName,
           resourceCode: inv?.resourceCode,
           resourceType: effectiveType,
           resourceCategory: inv?.resourceCategory ?? raw.resourceCategory,
@@ -1769,6 +2728,7 @@ export const createResourceRequest = mutation({
           checklistItemTitle: raw.checklistItemTitle,
           itemStatus: initialStatus,
           returnRequired,
+          approvalRounds: [],
         };
       })
     );
@@ -1786,6 +2746,7 @@ export const createResourceRequest = mutation({
       unitOfficerId: uoTarget?._id,
       unitOfficerUserId: uoTarget?.userId,
       status: initialStatus,
+      version: 1,
       urgency,
       urgencyJustification,
       justification,
@@ -2139,6 +3100,21 @@ export const getIssueResourceRequests = query({
       .query('resourceRequests')
       .withIndex('by_issue', (q: any) => q.eq('issueId', issue._id))
       .collect();
+    const issueEscalations = await ctx.db
+      .query('resourceShortageEscalations')
+      .withIndex('by_primary_issue', (q: any) => q.eq('primaryIssueId', issue._id))
+      .collect();
+    const legacyEscsByReq =
+      issueEscalations.length === 0
+        ? (
+            await ctx.db
+              .query('resourceShortageEscalations')
+              .withIndex('by_city_status', (q: any) => q.eq('city', issue.city))
+              .collect()
+          ).filter((e: any) =>
+            (e.affectedIssueIds ?? []).some((id: any) => String(id) === String(issue._id))
+          )
+        : issueEscalations;
 
     const filtered = targetCycle
       ? allRequests.filter((r: any) => r.workCycle === targetCycle)
@@ -2146,17 +3122,26 @@ export const getIssueResourceRequests = query({
     filtered.sort((a: any, b: any) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 
     const currentCycleRequests = allRequests.filter((r: any) => r.workCycle === activeCycle);
-    const readiness = evaluateIssueResourceReadiness(currentCycleRequests);
+    const readiness = evaluateIssueResourceReadiness(currentCycleRequests, legacyEscsByReq);
 
     const hydrated = await Promise.all(
       filtered.map(async (r: any) => {
+        const linkedEscalations = legacyEscsByReq
+          .filter((e: any) => String(e.requestId ?? '') === String(r._id))
+          .map((e: any) => ({
+            ...e,
+            normalizedStatus: normalizeShortageEscalationStatus(e.status),
+            statusLabel: getShortageEscalationStatusLabel(e.status),
+          }));
         const itemsWithLiveStock = await Promise.all(
           (r.items ?? []).map(async (item: any) => {
             const inv: any = item.inventoryId
               ? await ctx.db.get(item.inventoryId as Id<'resourceInventory'>)
               : null;
+            const quantities = computeLineItemQuantities(item);
             return {
               ...item,
+              quantities,
               liveAvailableQuantity: inv?.availableQuantity ?? null,
               liveAvailabilityStatus: inv?.availabilityStatus ?? null,
               storageLocation: inv?.storageLocation ?? r.collectionLocation ?? null,
@@ -2166,6 +3151,7 @@ export const getIssueResourceRequests = query({
         return {
           ...r,
           items: itemsWithLiveStock,
+          escalations: linkedEscalations,
         };
       })
     );
@@ -2173,6 +3159,11 @@ export const getIssueResourceRequests = query({
     return {
       activeWorkCycle: activeCycle,
       readiness,
+      escalations: legacyEscsByReq.map((e: any) => ({
+        ...e,
+        normalizedStatus: normalizeShortageEscalationStatus(e.status),
+        statusLabel: getShortageEscalationStatusLabel(e.status),
+      })),
       requests: hydrated,
     };
   },
@@ -2186,20 +3177,35 @@ export const getFieldOfficerResourceRequests = query({
   },
   handler: async (ctx, args) => {
     const { officer } = await resolveApprovedFieldOfficer(ctx, args.userId);
-    const allReqs = await ctx.db
-      .query('resourceRequests')
-      .withIndex('by_field_officer', (q: any) => q.eq('fieldOfficerId', officer._id))
-      .collect();
+    const [allReqs, cityEscs] = await Promise.all([
+      ctx.db
+        .query('resourceRequests')
+        .withIndex('by_field_officer', (q: any) => q.eq('fieldOfficerId', officer._id))
+        .collect(),
+      ctx.db
+        .query('resourceShortageEscalations')
+        .withIndex('by_city_status', (q: any) => q.eq('city', officer.city))
+        .collect(),
+    ]);
 
     const nonCancelled = allReqs.filter((r: any) => r.status !== 'cancelled' && r.status !== 'rejected');
     const summary = {
       activeRequestsCount: nonCancelled.filter((r: any) => r.status !== 'completed').length,
       pendingApprovalCount: nonCancelled.filter(
-        (r: any) => r.status === 'pending_approval' || r.status === 'partially_approved' || r.status === 'awaiting_availability'
+        (r: any) =>
+          r.status === 'pending_approval' ||
+          r.status === 'partially_approved' ||
+          r.status === 'awaiting_availability' ||
+          (r.items ?? []).some((i: any) => (i.awaitingQuantity ?? 0) > 0)
       ).length,
-      approvedCount: nonCancelled.filter((r: any) => r.status === 'approved').length,
+      approvedCount: nonCancelled.filter(
+        (r: any) => r.status === 'approved' || r.status === 'partially_approved'
+      ).length,
       readyForCollectionCount: nonCancelled.filter(
-        (r: any) => r.status === 'issued' || r.status === 'partially_issued'
+        (r: any) =>
+          r.status === 'issued' ||
+          r.status === 'partially_issued' ||
+          (r.items ?? []).some((i: any) => (i.issuedQuantity ?? 0) > (i.receivedQuantity ?? 0))
       ).length,
       outstandingReturnsCount: nonCancelled.reduce((cnt: number, r: any) => {
         const itemsPendingReturn = (r.items ?? []).filter(
@@ -2220,8 +3226,21 @@ export const getFieldOfficerResourceRequests = query({
     const hydrated = await Promise.all(
       filtered.map(async (r: any) => {
         const issue: any = await ctx.db.get(r.issueId as Id<'issues'>);
+        const linkedEscalations = cityEscs
+          .filter((e: any) => String(e.requestId ?? '') === String(r._id))
+          .map((e: any) => ({
+            ...e,
+            normalizedStatus: normalizeShortageEscalationStatus(e.status),
+            statusLabel: getShortageEscalationStatusLabel(e.status),
+          }));
+        const itemsWithMeta = (r.items ?? []).map((item: any) => ({
+          ...item,
+          quantities: computeLineItemQuantities(item),
+        }));
         return {
           ...r,
+          items: itemsWithMeta,
+          escalations: linkedEscalations,
           issueTitle: issue?.title ?? `Issue #${r.issueCode}`,
           issueStatus: issue?.status ?? 'assigned',
           issuePriority: issue?.priority ?? 'medium',
@@ -2753,16 +3772,29 @@ export const getUnitOfficerResourceRequests = query({
       return (b.req.updatedAt ?? 0) - (a.req.updatedAt ?? 0);
     });
 
+    const cityEscalations = await ctx.db
+      .query('resourceShortageEscalations')
+      .withIndex('by_city_status', (q: any) => q.eq('city', unitOfficer.city))
+      .collect();
+
     const summary = {
-      pendingCount: scoped.filter((s) => s.req.status === 'pending_approval').length,
+      pendingCount: scoped.filter(
+        (s) =>
+          s.req.status === 'pending_approval' ||
+          s.req.status === 'partially_approved' ||
+          (s.req.items ?? []).some((i: any) => (i.awaitingQuantity ?? 0) > 0)
+      ).length,
       urgentCount: scoped.filter(
         (s) => s.req.urgency === 'urgent' && !['completed', 'cancelled', 'rejected'].includes(s.req.status)
       ).length,
-      approvedCount: scoped.filter(
-        (s) => s.req.status === 'approved' || s.req.status === 'partially_approved'
+      approvedCount: scoped.filter((s) =>
+        ['approved', 'partially_approved', 'partially_issued'].includes(s.req.status)
       ).length,
       awaitingAvailabilityCount: scoped.filter(
-        (s) => s.req.status === 'awaiting_availability' || s.req.hasShortageEscalation
+        (s) =>
+          s.req.status === 'awaiting_availability' ||
+          s.req.hasShortageEscalation ||
+          (s.req.items ?? []).some((i: any) => (i.awaitingQuantity ?? 0) > 0)
       ).length,
       awaitingAckCount: scoped.filter(
         (s) => s.req.status === 'issued' || s.req.status === 'partially_issued'
@@ -2784,13 +3816,22 @@ export const getUnitOfficerResourceRequests = query({
         .filter((s) => (args.urgentOnly ? s.req.urgency === 'urgent' : true))
         .map(async ({ req, issue }) => {
           const fo: any = await ctx.db.get(req.fieldOfficerId as Id<'fieldOfficers'>);
+          const linkedEscalations = cityEscalations
+            .filter((e: any) => String(e.requestId ?? '') === String(req._id))
+            .map((e: any) => ({
+              ...e,
+              normalizedStatus: normalizeShortageEscalationStatus(e.status),
+              statusLabel: getShortageEscalationStatusLabel(e.status),
+            }));
           const itemsWithStock = await Promise.all(
             (req.items ?? []).map(async (item: any) => {
-              const inv: any = item.inventoryId
-              ? await ctx.db.get(item.inventoryId as Id<'resourceInventory'>)
-              : null;
+              const effectiveInvId = item.inventoryId ?? item.alternativeInventoryId;
+              const inv: any = effectiveInvId
+                ? await ctx.db.get(effectiveInvId as Id<'resourceInventory'>)
+                : null;
               return {
                 ...item,
+                quantities: computeLineItemQuantities(item),
                 liveAvailableQuantity: inv?.availableQuantity ?? null,
                 liveAvailabilityStatus: inv?.availabilityStatus ?? null,
                 storageLocation: inv?.storageLocation ?? null,
@@ -2800,6 +3841,7 @@ export const getUnitOfficerResourceRequests = query({
           return {
             ...req,
             items: itemsWithStock,
+            escalations: linkedEscalations,
             fieldOfficerName: fo?.fullName ?? 'Field Officer',
             fieldOfficerPhone: fo?.phone ?? null,
             issueTitle: issue.title,
@@ -2845,9 +3887,13 @@ export const getUnitOfficerResourceDashboard = query({
       (i: any) => !deptKey || i.department.toLowerCase().includes(deptKey) || i.resourceCategory.includes(deptKey)
     );
 
-    const openEscalations = cityEscalations.filter(
-      (e: any) => e.status === 'open' || e.status === 'in_review'
-    );
+    const openEscalations = cityEscalations
+      .filter((e: any) => isActiveShortageEscalationStatus(e.status))
+      .map((e: any) => ({
+        ...e,
+        normalizedStatus: normalizeShortageEscalationStatus(e.status),
+        statusLabel: getShortageEscalationStatusLabel(e.status),
+      }));
     const activeAllocations = cityAllocations.filter((a: any) =>
       ['reserved', 'issued', 'in_use', 'return_pending'].includes(a.allocationStatus)
     );
@@ -2875,6 +3921,7 @@ export const reviewResourceRequest = mutation({
     decision: v.union(
       v.literal('approve_all'),
       v.literal('partial_approve'),
+      v.literal('approve_remaining'),
       v.literal('reject'),
       v.literal('request_clarification'),
       v.literal('suggest_alternative')
@@ -2893,6 +3940,7 @@ export const reviewResourceRequest = mutation({
     ),
     notes: v.optional(v.string()),
     reason: v.optional(v.string()),
+    expectedVersion: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const { user, officer: unitOfficer } = await resolveApprovedUnitOfficer(ctx, args.userId);
@@ -2903,7 +3951,26 @@ export const reviewResourceRequest = mutation({
       throw new ConvexError('Unauthorized: resource request belongs to another jurisdiction.');
     }
 
-    if (['cancelled', 'rejected', 'completed', 'issued'].includes(req.status)) {
+    if (
+      typeof args.expectedVersion === 'number' &&
+      (req.version ?? 1) !== args.expectedVersion
+    ) {
+      return {
+        success: false,
+        noOp: true,
+        code: 'STALE_REQUEST',
+        status: req.status,
+        message: 'Your request has changed. Please refresh and try again.',
+      };
+    }
+
+    const hasRemainingUnapproved = (req.items ?? []).some(
+      (i: any) => computeLineItemQuantities(i).remainingUnapprovedQuantity > 0
+    );
+    if (
+      ['cancelled', 'rejected', 'completed'].includes(req.status) ||
+      (req.status === 'issued' && !hasRemainingUnapproved)
+    ) {
       throw new ConvexError(`Cannot review request in "${getResourceRequestStatusLabel(req.status)}" status.`);
     }
 
@@ -3015,6 +4082,7 @@ export const reviewResourceRequest = mutation({
 
       await ctx.db.patch(req._id, {
         status: 'rejected',
+        version: (req.version ?? 1) + 1,
         rejectionReason: reason,
         unitOfficerId: unitOfficer._id,
         unitOfficerUserId: user._id,
@@ -3063,9 +4131,10 @@ export const reviewResourceRequest = mutation({
       return { success: true, status: 'rejected' };
     }
 
-    // approve_all, partial_approve, suggest_alternative
+    // approve_all, partial_approve, approve_remaining, suggest_alternative
     const itemDecMap = new Map((args.itemDecisions ?? []).map((d) => [d.itemId, d]));
     let anyReducedOrAwaiting = false;
+    let isCumulativeIncrement = false;
 
     const nextItems = await Promise.all(
       (req.items ?? []).map(async (item: any) => {
@@ -3093,14 +4162,44 @@ export const reviewResourceRequest = mutation({
           }
         }
 
-        const approvedQty =
-          args.decision === 'approve_all'
-            ? item.requestedQuantity
-            : Math.round(d?.approvedQuantity ?? item.requestedQuantity);
+        const prevApproved = Math.max(0, item.approvedQuantity ?? 0);
+        const committedMin = Math.max(0, (item.issuedQuantity ?? 0) + (item.reservedQuantity ?? 0));
+        const rawTargetQty =
+          args.decision === 'approve_all' || args.decision === 'approve_remaining'
+            ? d?.approvedQuantity ?? item.requestedQuantity
+            : d?.approvedQuantity ?? Math.max(prevApproved, item.requestedQuantity);
 
-        if (!Number.isFinite(approvedQty) || approvedQty < 0 || approvedQty > item.requestedQuantity) {
+        if (rawTargetQty === 0 && (typeof d?.awaitingQuantity !== 'number' || d.awaitingQuantity === 0)) {
+          if (committedMin > 0) {
+            throw new ConvexError(
+              `Cannot reduce approved quantity for ${item.resourceName} below ${committedMin} already reserved/issued.`
+            );
+          }
+        }
+
+        const approvedQty =
+          rawTargetQty === 0
+            ? 0
+            : (() => {
+                const check = validatePositiveUnitQuantity(
+                  rawTargetQty,
+                  item.unit,
+                  `Approved quantity for ${item.resourceName}`
+                );
+                if (!check.valid) {
+                  throw new ConvexError(check.error || `Invalid approved quantity for ${item.resourceName}.`);
+                }
+                return check.normalized;
+              })();
+
+        if (approvedQty < 0 || approvedQty > item.requestedQuantity) {
           throw new ConvexError(
             `Approved quantity for ${item.resourceName} must be between 0 and ${item.requestedQuantity}.`
+          );
+        }
+        if (approvedQty < committedMin) {
+          throw new ConvexError(
+            `Cannot reduce approved quantity for ${item.resourceName} (${approvedQty}) below already reserved/issued quantity (${committedMin}).`
           );
         }
 
@@ -3109,40 +4208,97 @@ export const reviewResourceRequest = mutation({
             ? Math.max(0, Math.round(d.awaitingQuantity))
             : Math.max(0, item.requestedQuantity - approvedQty);
 
+        if (awaitingQty + approvedQty > item.requestedQuantity) {
+          throw new ConvexError(
+            `Approved (${approvedQty}) + awaiting (${awaitingQty}) cannot exceed original requested quantity (${item.requestedQuantity}) for ${item.resourceName}.`
+          );
+        }
+
         if (approvedQty < item.requestedQuantity) {
-          const decReason = (d?.decisionReason || args.reason || '').trim();
+          const decReason = (d?.decisionReason || args.reason || args.notes || '').trim();
           if (decReason.length < RESOURCE_POLICY.MIN_REJECTION_REASON_LENGTH) {
             throw new ConvexError(
-              `A reason (min 5 chars) is required when reducing quantity for ${item.resourceName}.`
+              `A reason (min 5 chars) is required when partially approving ${item.resourceName}.`
             );
           }
           anyReducedOrAwaiting = true;
         }
+
+        const deltaApproved = approvedQty - prevApproved;
+        if (prevApproved > 0 && deltaApproved > 0) {
+          isCumulativeIncrement = true;
+        }
+
+        const existingRounds = Array.isArray(item.approvalRounds) ? item.approvalRounds : [];
+        const nextRounds =
+          deltaApproved > 0
+            ? [
+                ...existingRounds,
+                {
+                  round: existingRounds.length + 1,
+                  deltaApproved,
+                  cumulativeApproved: approvedQty,
+                  reason:
+                    d?.decisionReason?.trim() ||
+                    args.reason?.trim() ||
+                    args.notes?.trim() ||
+                    'Approved by Unit Officer',
+                  actorUserId: user._id,
+                  actorName: uoName,
+                  approvedAt: now,
+                },
+              ]
+            : existingRounds;
 
         const nextItemStatus: ResourceRequestStatus =
           approvedQty === 0 && awaitingQty > 0
             ? 'awaiting_availability'
             : approvedQty === 0
               ? 'rejected'
-              : awaitingQty > 0
-                ? 'partially_approved'
-                : 'approved';
+              : (item.issuedQuantity ?? 0) > 0 &&
+                  ((item.issuedQuantity ?? 0) < approvedQty || awaitingQty > 0)
+                ? 'partially_issued'
+                : (item.issuedQuantity ?? 0) >= approvedQty && awaitingQty === 0 && approvedQty > 0
+                  ? 'issued'
+                  : awaitingQty > 0
+                    ? 'partially_approved'
+                    : 'approved';
+
+        const nextSourceType =
+          altInv
+            ? ('alternative_linked' as const)
+            : linkedInv
+              ? ('catalogue_linked' as const)
+              : item.externalSourcingStatus === 'confirmed'
+                ? ('externally_sourced' as const)
+                : ('custom_awaiting_sourcing' as const);
 
         return {
           ...item,
           inventoryId: linkedInv?._id ?? item.inventoryId,
           catalogueId: linkedInv?.catalogueId ?? item.catalogueId,
           resourceCode: linkedInv?.resourceCode ?? item.resourceCode,
+          sourceType: nextSourceType,
+          externalSourcingStatus:
+            nextSourceType === 'catalogue_linked' || nextSourceType === 'alternative_linked'
+              ? ('not_applicable' as const)
+              : item.externalSourcingStatus ?? ('awaiting_sourcing' as const),
           customReviewStatus: item.isCustomRequest
-            ? linkedInv
+            ? linkedInv || item.externalSourcingStatus === 'confirmed'
               ? ('linked' as const)
               : item.customReviewStatus
             : undefined,
+          originalRequestedResourceName:
+            item.originalRequestedResourceName ?? item.resourceName,
           alternativeInventoryId: altInv?._id ?? item.alternativeInventoryId,
           alternativeResourceName: altInv?.resourceName ?? item.alternativeResourceName,
+          alternativeProposalStatus: altInv
+            ? ('accepted' as const)
+            : item.alternativeProposalStatus,
           approvedQuantity: approvedQty,
           awaitingQuantity: awaitingQty,
           itemStatus: nextItemStatus,
+          approvalRounds: nextRounds,
           decisionReason: d?.decisionReason?.trim() || args.reason?.trim() || item.decisionReason,
         };
       })
@@ -3152,10 +4308,11 @@ export const reviewResourceRequest = mutation({
 
     await ctx.db.patch(req._id, {
       status: nextStatus,
+      version: (req.version ?? 1) + 1,
       unitOfficerId: unitOfficer._id,
       unitOfficerUserId: user._id,
       approvalNotes: args.notes?.trim() || req.approvalNotes,
-      approvedAt: now,
+      approvedAt: req.approvedAt ?? now,
       items: nextItems,
       history: [
         ...(req.history ?? []).slice(-49),
@@ -3163,15 +4320,20 @@ export const reviewResourceRequest = mutation({
           action:
             args.decision === 'suggest_alternative'
               ? 'alternative_suggested'
-              : anyReducedOrAwaiting
-                ? 'partially_approved'
-                : 'approved',
+              : isCumulativeIncrement
+                ? 'remaining_quantity_approved'
+                : anyReducedOrAwaiting
+                  ? 'partially_approved'
+                  : 'approved',
           actorUserId: user._id,
           actorName: uoName,
           actorRole: 'unit_officer',
           previousStatus: req.status,
           newStatus: nextStatus,
-          note: args.notes?.trim() || args.reason?.trim() || getResourceRequestStatusLabel(nextStatus),
+          note:
+            args.notes?.trim() ||
+            args.reason?.trim() ||
+            getResourceRequestStatusLabel(nextStatus),
           timestamp: now,
         },
       ],
@@ -3182,13 +4344,15 @@ export const reviewResourceRequest = mutation({
       userId: String(req.fieldOfficerUserId),
       issueId: req.issueId,
       resourceRequestId: req._id,
-      title:
-        nextStatus === 'partially_approved' || nextStatus === 'awaiting_availability'
+      title: isCumulativeIncrement
+        ? 'Remaining Resource Quantities Approved'
+        : nextStatus === 'partially_approved' || nextStatus === 'awaiting_availability'
           ? 'Resource Request Partially Approved'
           : 'Resource Request Approved',
       message: `${uoName} reviewed #${req.requestCode} (${getResourceRequestStatusLabel(nextStatus)}).`,
-      type:
-        nextStatus === 'partially_approved'
+      type: isCumulativeIncrement
+        ? 'remaining_qty_approved'
+        : nextStatus === 'partially_approved'
           ? 'resource_request_partially_approved'
           : 'resource_request_approved',
       dedupeKey: `reviewed_${req._id}_${nextStatus}_${nextItems.map((i: any) => i.approvedQuantity).join('_')}`,
@@ -3197,8 +4361,9 @@ export const reviewResourceRequest = mutation({
     await createAuditLog(ctx, {
       performedByUserId: user._id,
       performerRole: 'unit_officer',
-      action:
-        nextStatus === 'partially_approved'
+      action: isCumulativeIncrement
+        ? 'RESOURCE_REMAINING_APPROVED'
+        : nextStatus === 'partially_approved'
           ? 'RESOURCE_REQUEST_PARTIALLY_APPROVED'
           : 'RESOURCE_REQUEST_APPROVED',
       actionCategory: 'resources',
@@ -3208,12 +4373,177 @@ export const reviewResourceRequest = mutation({
       issueCode: req.issueCode,
       city: req.city,
       department: req.department,
-      newValue: { status: nextStatus },
+      newValue: { status: nextStatus, version: (req.version ?? 1) + 1 },
       reason: args.reason?.trim() || args.notes?.trim(),
       source: 'mobile',
     });
 
-    return { success: true, status: nextStatus };
+    return { success: true, status: nextStatus, version: (req.version ?? 1) + 1 };
+  },
+});
+
+export const confirmResourceItemSourcing = mutation({
+  args: {
+    userId: v.id('users'),
+    requestId: v.id('resourceRequests'),
+    itemId: v.string(),
+    sourcingAction: v.union(
+      v.literal('confirm_external'),
+      v.literal('link_catalogue'),
+      v.literal('link_alternative'),
+      v.literal('reject_sourcing')
+    ),
+    inventoryId: v.optional(v.id('resourceInventory')),
+    confirmedQuantity: v.optional(v.number()),
+    externalVendorOrSource: v.optional(v.string()),
+    notes: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const user = await resolveAuthenticatedUser(ctx, args.userId);
+    const req = await ctx.db.get(args.requestId);
+    if (!req) throw new ConvexError('Resource request not found.');
+
+    let actorName = user.fullName || user.name || 'Officer';
+    if (user.role === 'unit_officer') {
+      const { officer } = await resolveApprovedUnitOfficer(ctx, args.userId);
+      const issue = await ctx.db.get(req.issueId);
+      if (!issue || !isUnitOfficerInJurisdiction(officer, issue)) {
+        throw new ConvexError('Unauthorized: resource request outside jurisdiction.');
+      }
+      actorName = officer.fullName;
+    } else if (user.role === 'city_admin') {
+      const { profile: cityAdmin } = await resolveAuthenticatedCityAdmin(ctx, args.userId);
+      if (normalizeCityKey(cityAdmin.city) !== normalizeCityKey(req.city)) {
+        throw new ConvexError('Unauthorized: request belongs to another city.');
+      }
+      actorName = cityAdmin.fullName;
+    } else {
+      throw new ConvexError('Only Unit Officers or City Admins can confirm resource sourcing.');
+    }
+
+    const notes = args.notes.trim();
+    if (notes.length < 5) {
+      throw new ConvexError('Provide sourcing confirmation operational notes (min 5 characters).');
+    }
+
+    const idx = (req.items ?? []).findIndex((i: any) => i.itemId === args.itemId);
+    if (idx === -1) throw new ConvexError('Request line item not found.');
+    const item = req.items[idx];
+    const now = Date.now();
+    let updatedItem = { ...item };
+
+    if (args.sourcingAction === 'confirm_external') {
+      const source = (args.externalVendorOrSource ?? '').trim();
+      if (source.length < 2) {
+        throw new ConvexError('Enter external supplier / hiring / contract source name.');
+      }
+      const qtyCheck = validatePositiveUnitQuantity(
+        args.confirmedQuantity ?? item.requestedQuantity,
+        item.unit,
+        'Confirmed external quantity'
+      );
+      if (!qtyCheck.valid || qtyCheck.normalized > item.requestedQuantity) {
+        throw new ConvexError(
+          qtyCheck.error ||
+            `Confirmed quantity must be between 1 and ${item.requestedQuantity}.`
+        );
+      }
+      updatedItem = {
+        ...updatedItem,
+        sourceType: 'externally_sourced' as const,
+        externalSourcingStatus: 'confirmed' as const,
+        confirmedExternalQuantity: qtyCheck.normalized,
+        externalVendorOrSource: source,
+        externalSourcingNotes: notes,
+        sourcingConfirmedByUserId: user._id,
+        sourcingConfirmedByName: actorName,
+        sourcingConfirmedAt: now,
+        customReviewStatus: 'linked' as const,
+      };
+    } else if (args.sourcingAction === 'link_catalogue' || args.sourcingAction === 'link_alternative') {
+      if (!args.inventoryId) {
+        throw new ConvexError('Select a municipal inventory item to link.');
+      }
+      const inv: any = await ctx.db.get(args.inventoryId);
+      if (!inv || inv.isArchived || normalizeCityKey(inv.city) !== normalizeCityKey(req.city)) {
+        throw new ConvexError('Selected municipal inventory item is unavailable or belongs to another city.');
+      }
+      const isAlt = args.sourcingAction === 'link_alternative';
+      updatedItem = {
+        ...updatedItem,
+        originalRequestedResourceName:
+          updatedItem.originalRequestedResourceName ?? updatedItem.resourceName,
+        inventoryId: inv._id,
+        catalogueId: inv.catalogueId ?? updatedItem.catalogueId,
+        resourceCode: inv.resourceCode,
+        alternativeInventoryId: isAlt ? inv._id : updatedItem.alternativeInventoryId,
+        alternativeResourceName: isAlt ? inv.resourceName : updatedItem.alternativeResourceName,
+        alternativeProposalStatus: isAlt ? ('accepted' as const) : updatedItem.alternativeProposalStatus,
+        sourceType: isAlt ? ('alternative_linked' as const) : ('catalogue_linked' as const),
+        externalSourcingStatus: 'not_applicable' as const,
+        sourcingConfirmedByUserId: user._id,
+        sourcingConfirmedByName: actorName,
+        sourcingConfirmedAt: now,
+        customReviewStatus: 'linked' as const,
+      };
+    } else {
+      updatedItem = {
+        ...updatedItem,
+        externalSourcingStatus: 'rejected' as const,
+        externalSourcingNotes: notes,
+        sourcingConfirmedByUserId: user._id,
+        sourcingConfirmedByName: actorName,
+        sourcingConfirmedAt: now,
+      };
+    }
+
+    const nextItems = [...req.items];
+    nextItems[idx] = updatedItem;
+
+    await ctx.db.patch(req._id, {
+      version: (req.version ?? 1) + 1,
+      items: nextItems,
+      history: [
+        ...(req.history ?? []).slice(-49),
+        {
+          action: `sourcing_${args.sourcingAction}`,
+          actorUserId: user._id,
+          actorName,
+          actorRole: user.role,
+          note: `${item.resourceName}: ${notes}`,
+          timestamp: now,
+        },
+      ],
+      updatedAt: now,
+    });
+
+    await sendResourceNotification(ctx, {
+      userId: String(req.fieldOfficerUserId),
+      issueId: req.issueId,
+      resourceRequestId: req._id,
+      title: 'Resource Sourcing Updated',
+      message: `${actorName} updated sourcing for ${item.resourceName} (#${req.requestCode}): ${notes}`,
+      type: 'external_sourcing_confirmed',
+      dedupeKey: `src_${req._id}_${item.itemId}_${now}`,
+    });
+
+    await createAuditLog(ctx, {
+      performedByUserId: user._id,
+      performerRole: user.role,
+      action: 'RESOURCE_SOURCING_UPDATED',
+      actionCategory: 'resources',
+      affectedEntityType: 'resourceRequest',
+      affectedEntityId: req._id,
+      issueId: req.issueId,
+      issueCode: req.issueCode,
+      city: req.city,
+      department: req.department,
+      newValue: { itemId: item.itemId, action: args.sourcingAction },
+      reason: notes,
+      source: user.role === 'city_admin' ? 'web' : 'mobile',
+    });
+
+    return { success: true, item: updatedItem };
   },
 });
 
@@ -3230,6 +4560,7 @@ export const reserveResources = mutation({
       )
     ),
     collectionLocation: v.optional(v.string()),
+    expectedVersion: v.optional(v.number()),
     idempotencyKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -3239,6 +4570,20 @@ export const reserveResources = mutation({
     const issue = await ctx.db.get(req.issueId);
     if (!issue || !isUnitOfficerInJurisdiction(unitOfficer, issue)) {
       throw new ConvexError('Unauthorized: resource request is outside your jurisdiction.');
+    }
+    if (
+      typeof args.expectedVersion === 'number' &&
+      (req.version ?? 1) !== args.expectedVersion
+    ) {
+      return {
+        success: false,
+        noOp: true,
+        duplicate: false,
+        code: 'STALE_REQUEST',
+        status: req.status,
+        reservedTotal: 0,
+        message: 'Your request has changed. Please refresh and try again.',
+      };
     }
     if (['draft', 'pending_approval', 'rejected', 'cancelled', 'completed'].includes(req.status)) {
       throw new ConvexError(`Approve the request before reserving resources (status: ${req.status}).`);
@@ -3250,8 +4595,24 @@ export const reserveResources = mutation({
         .withIndex('by_idempotency', (q: any) => q.eq('idempotencyKey', args.idempotencyKey))
         .first();
       if (dup) {
-        return { duplicate: true, status: req.status, reservedTotal: 0 };
+        return { success: true, noOp: false, duplicate: true, status: req.status, reservedTotal: 0 };
       }
+    }
+
+    const totalUnreservedEligible = (req.items ?? []).reduce(
+      (s: number, it: any) => s + computeLineItemQuantities(it).unreservedApprovedQuantity,
+      0
+    );
+    if (totalUnreservedEligible === 0) {
+      return {
+        success: false,
+        noOp: true,
+        duplicate: false,
+        code: 'ALL_RESERVED',
+        status: req.status,
+        reservedTotal: 0,
+        message: 'All approved resources have already been reserved.',
+      };
     }
 
     const reqMap = new Map((args.itemReservations ?? []).map((r) => [r.itemId, r.quantity]));
@@ -3261,10 +4622,8 @@ export const reserveResources = mutation({
 
     const updatedItems = await Promise.all(
       (req.items ?? []).map(async (item: any) => {
-        const unreservedApproved = Math.max(
-          0,
-          (item.approvedQuantity ?? 0) - (item.reservedQuantity ?? 0) - (item.issuedQuantity ?? 0)
-        );
+        const q = computeLineItemQuantities(item);
+        const unreservedApproved = q.unreservedApprovedQuantity;
         if (unreservedApproved <= 0) return item;
 
         const requestedToReserve = args.itemReservations
@@ -3282,13 +4641,31 @@ export const reserveResources = mutation({
           | undefined;
 
         if (!effectiveInvId) {
-          // Custom / external / unlinked approved item (e.g. non-catalogue hire or AI custom item):
-          // Reserve on the request line item directly so UO can issue without deadlocking.
-          reservedTotal += requestedToReserve;
-          return {
-            ...item,
-            reservedQuantity: (item.reservedQuantity ?? 0) + requestedToReserve,
-          };
+          if (
+            q.sourceType === 'externally_sourced' &&
+            item.externalSourcingStatus === 'confirmed'
+          ) {
+            const availExternal = Math.max(
+              0,
+              (item.confirmedExternalQuantity ?? 0) -
+                (item.reservedQuantity ?? 0) -
+                (item.issuedQuantity ?? 0)
+            );
+            if (availExternal < requestedToReserve) {
+              throw new ConvexError(
+                `Insufficient confirmed external supply for ${item.resourceName}: confirmed ${availExternal}, requested ${requestedToReserve}.`
+              );
+            }
+            reservedTotal += requestedToReserve;
+            return {
+              ...item,
+              reservedQuantity: (item.reservedQuantity ?? 0) + requestedToReserve,
+            };
+          }
+
+          throw new ConvexError(
+            `${item.resourceName} is awaiting sourcing confirmation. Link municipal inventory or confirm external availability before reserving.`
+          );
         }
 
         const inv: any = await ctx.db.get(effectiveInvId);
@@ -3305,7 +4682,7 @@ export const reserveResources = mutation({
         }
         if (inv.availableQuantity < requestedToReserve) {
           throw new ConvexError(
-            `Insufficient stock for ${inv.resourceName}: requested ${requestedToReserve} ${getUnitLabel(inv.unit)}, available ${inv.availableQuantity}.`
+            `Insufficient stock for ${inv.resourceName}: Additional stock is required (requested ${requestedToReserve} ${getUnitLabel(inv.unit)}, available ${inv.availableQuantity}).`
           );
         }
 
@@ -3392,10 +4769,19 @@ export const reserveResources = mutation({
     );
 
     if (reservedTotal === 0) {
-      throw new ConvexError('No eligible unreserved approved items found to reserve.');
+      return {
+        success: false,
+        noOp: true,
+        duplicate: false,
+        code: 'ALL_RESERVED',
+        status: req.status,
+        reservedTotal: 0,
+        message: 'All approved resources have already been reserved.',
+      };
     }
 
     await ctx.db.patch(req._id, {
+      version: (req.version ?? 1) + 1,
       collectionLocation: args.collectionLocation?.trim() || req.collectionLocation,
       items: updatedItems,
       history: [
@@ -3427,7 +4813,13 @@ export const reserveResources = mutation({
       source: 'mobile',
     });
 
-    return { duplicate: false, status: req.status, reservedTotal };
+    return {
+      success: true,
+      noOp: false,
+      duplicate: false,
+      status: req.status,
+      reservedTotal,
+    };
   },
 });
 
@@ -3445,6 +4837,7 @@ export const issueResources = mutation({
     ),
     collectionLocation: v.string(),
     notes: v.optional(v.string()),
+    expectedVersion: v.optional(v.number()),
     idempotencyKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -3454,6 +4847,20 @@ export const issueResources = mutation({
     const issue = await ctx.db.get(req.issueId);
     if (!issue || !isUnitOfficerInJurisdiction(unitOfficer, issue)) {
       throw new ConvexError('Unauthorized: resource request is outside your jurisdiction.');
+    }
+    if (
+      typeof args.expectedVersion === 'number' &&
+      (req.version ?? 1) !== args.expectedVersion
+    ) {
+      return {
+        success: false,
+        noOp: true,
+        duplicate: false,
+        code: 'STALE_REQUEST',
+        status: req.status,
+        issuedTotal: 0,
+        message: 'Your request has changed. Please refresh and try again.',
+      };
     }
     if (['draft', 'pending_approval', 'rejected', 'cancelled', 'completed'].includes(req.status)) {
       throw new ConvexError(`Cannot issue resources when request status is ${req.status}.`);
@@ -3469,8 +4876,24 @@ export const issueResources = mutation({
         .withIndex('by_idempotency', (q: any) => q.eq('idempotencyKey', args.idempotencyKey))
         .first();
       if (dup) {
-        return { duplicate: true, status: req.status, issuedTotal: 0 };
+        return { success: true, noOp: false, duplicate: true, status: req.status, issuedTotal: 0 };
       }
+    }
+
+    const totalReservedReady = (req.items ?? []).reduce(
+      (s: number, it: any) => s + computeLineItemQuantities(it).reservedReadyToIssueQuantity,
+      0
+    );
+    if (totalReservedReady === 0 && !args.itemIssuances) {
+      return {
+        success: false,
+        noOp: true,
+        duplicate: false,
+        code: 'NOTHING_READY_TO_ISSUE',
+        status: req.status,
+        issuedTotal: 0,
+        message: 'No resources are currently ready for issuance.',
+      };
     }
 
     const reqMap = new Map((args.itemIssuances ?? []).map((i) => [i.itemId, i.quantity]));
@@ -3480,14 +4903,15 @@ export const issueResources = mutation({
 
     const updatedItems = await Promise.all(
       (req.items ?? []).map(async (item: any) => {
-        const reserved = Math.max(0, item.reservedQuantity ?? 0);
-        const remainingApprovedCap = Math.max(0, (item.approvedQuantity ?? 0) - (item.issuedQuantity ?? 0));
+        const q = computeLineItemQuantities(item);
+        const reserved = q.reservedQuantity;
+        const remainingApprovedCap = q.unissuedApprovedQuantity;
         if (remainingApprovedCap <= 0) return item;
 
         const targetQty = args.itemIssuances
           ? Math.round(reqMap.get(item.itemId) ?? 0)
           : reserved > 0
-            ? Math.min(reserved, remainingApprovedCap)
+            ? q.reservedReadyToIssueQuantity
             : 0;
 
         if (targetQty <= 0) return item;
@@ -3527,7 +4951,7 @@ export const issueResources = mutation({
 
           const allocs = await ctx.db
             .query('resourceAllocations')
-            .withIndex('by_request', (q: any) => q.eq('requestId', req._id))
+            .withIndex('by_request', (q2: any) => q2.eq('requestId', req._id))
             .collect();
           for (const alloc of allocs) {
             if (alloc.requestItemId === item.itemId && alloc.allocationStatus === 'reserved') {
@@ -3576,23 +5000,35 @@ export const issueResources = mutation({
         issuedTotal += targetQty;
         const newIssued = (item.issuedQuantity ?? 0) + targetQty;
         const newReserved = Math.max(0, reserved - targetQty);
+        const stillNeedsFulfilment =
+          newIssued < (item.approvedQuantity ?? 0) || (item.awaitingQuantity ?? 0) > 0;
         return {
           ...item,
           reservedQuantity: newReserved,
           issuedQuantity: newIssued,
-          itemStatus:
-            newIssued < (item.approvedQuantity ?? 0) ? ('partially_issued' as const) : ('issued' as const),
+          itemStatus: stillNeedsFulfilment
+            ? ('partially_issued' as const)
+            : ('issued' as const),
         };
       })
     );
 
     if (issuedTotal === 0) {
-      throw new ConvexError('No reserved approved items were ready to issue.');
+      return {
+        success: false,
+        noOp: true,
+        duplicate: false,
+        code: 'NOTHING_READY_TO_ISSUE',
+        status: req.status,
+        issuedTotal: 0,
+        message: 'No resources are currently ready for issuance.',
+      };
     }
 
     const nextStatus = deriveRequestStatusFromItems(req.status as ResourceRequestStatus, updatedItems);
     await ctx.db.patch(req._id, {
       status: nextStatus,
+      version: (req.version ?? 1) + 1,
       collectionLocation,
       issuedByUserId: user._id,
       issuedAt: now,
@@ -3639,7 +5075,13 @@ export const issueResources = mutation({
       source: 'mobile',
     });
 
-    return { duplicate: false, status: nextStatus, issuedTotal };
+    return {
+      success: true,
+      noOp: false,
+      duplicate: false,
+      status: nextStatus,
+      issuedTotal,
+    };
   },
 });
 
@@ -3877,11 +5319,31 @@ export const escalateResourceShortage = mutation({
     unit: resourceUnitValidator,
     requiredQuantity: v.number(),
     availableQuantity: v.number(),
+    shortfallQuantity: v.optional(v.number()),
+    items: v.optional(
+      v.array(
+        v.object({
+          itemId: v.optional(v.string()),
+          inventoryId: v.optional(v.id('resourceInventory')),
+          resourceName: v.string(),
+          resourceType: resourceTypeValidator,
+          resourceCategory: v.optional(resourceCategoryValidator),
+          unit: resourceUnitValidator,
+          requestedQuantity: v.number(),
+          approvedQuantity: v.number(),
+          availableQuantity: v.number(),
+          shortfallQuantity: v.number(),
+        })
+      )
+    ),
     affectedIssueIds: v.array(v.id('issues')),
     priority: v.union(v.literal('medium'), v.literal('high'), v.literal('critical')),
     slaImpactSummary: v.optional(v.string()),
+    operationalImpact: v.optional(v.string()),
+    requiredByDate: v.optional(v.number()),
     estimatedDelayHours: v.optional(v.number()),
     shortageExplanation: v.string(),
+    saveAsDraft: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const { user, officer: unitOfficer } = await resolveApprovedUnitOfficer(ctx, args.userId);
@@ -3889,10 +5351,6 @@ export const escalateResourceShortage = mutation({
     if (explanation.length < 5) {
       throw new ConvexError('Please provide a clear shortage explanation (at least 5 characters).');
     }
-
-    const reqQty = Math.max(1, Math.round(args.requiredQuantity));
-    const availQty = Math.max(0, Math.round(args.availableQuantity));
-    const shortfall = Math.max(1, reqQty - availQty);
 
     const affectedIssues = await Promise.all(args.affectedIssueIds.map((id) => ctx.db.get(id)));
     const validIssues: any[] = affectedIssues.filter((i): i is NonNullable<typeof i> => Boolean(i));
@@ -3905,9 +5363,98 @@ export const escalateResourceShortage = mutation({
       }
     }
 
+    const reqDoc: any = args.requestId ? await ctx.db.get(args.requestId) : null;
     const inv = args.inventoryId ? await ctx.db.get(args.inventoryId) : null;
     if (inv && normalizeCityKey(inv.city) !== normalizeCityKey(unitOfficer.city)) {
       throw new ConvexError('Inventory item belongs to another city.');
+    }
+
+    const normalizedItems =
+      args.items && args.items.length > 0
+        ? args.items.map((it) => {
+            const shortfall = Math.max(0, Math.round(it.shortfallQuantity));
+            if (shortfall <= 0) {
+              throw new ConvexError(`Cannot escalate fulfilled resource "${it.resourceName}" with zero shortfall.`);
+            }
+            return {
+              itemId: it.itemId,
+              inventoryId: it.inventoryId,
+              resourceName: it.resourceName.trim(),
+              resourceType: it.resourceType,
+              resourceCategory: it.resourceCategory,
+              unit: it.unit,
+              requestedQuantity: Math.max(1, Math.round(it.requestedQuantity)),
+              approvedQuantity: Math.max(0, Math.round(it.approvedQuantity)),
+              availableQuantity: Math.max(0, Math.round(it.availableQuantity)),
+              shortfallQuantity: shortfall,
+              addressedQuantity: 0,
+              itemStatus: args.saveAsDraft ? 'draft' : 'escalated_to_city_admin',
+            };
+          })
+        : [
+            {
+              inventoryId: inv?._id,
+              catalogueId: inv?.catalogueId,
+              resourceName: inv?.resourceName ?? args.resourceName.trim(),
+              resourceCode: inv?.resourceCode,
+              resourceType: inv?.resourceType ?? args.resourceType,
+              unit: inv?.unit ?? args.unit,
+              requestedQuantity: Math.max(1, Math.round(args.requiredQuantity)),
+              approvedQuantity: Math.max(
+                0,
+                Math.round(args.requiredQuantity) -
+                  Math.max(
+                    1,
+                    Math.round(
+                      args.shortfallQuantity ??
+                        Math.max(1, Math.round(args.requiredQuantity) - Math.max(0, Math.round(args.availableQuantity)))
+                    )
+                  )
+              ),
+              availableQuantity: Math.max(0, Math.round(args.availableQuantity)),
+              shortfallQuantity: Math.max(
+                1,
+                Math.round(
+                  args.shortfallQuantity ??
+                    Math.max(1, Math.round(args.requiredQuantity) - Math.max(0, Math.round(args.availableQuantity)))
+                )
+              ),
+              addressedQuantity: 0,
+              itemStatus: args.saveAsDraft ? 'draft' : 'escalated_to_city_admin',
+            },
+          ];
+
+    const totalShortfall = normalizedItems.reduce((s, it) => s + it.shortfallQuantity, 0);
+    const totalReqQty = normalizedItems.reduce((s, it) => s + it.requestedQuantity, 0);
+    const totalAvailQty = normalizedItems.reduce((s, it) => s + it.availableQuantity, 0);
+    const primaryItem = normalizedItems[0];
+
+    // Prevent duplicate active escalations for the same request + resource requirement
+    if (args.requestId) {
+      const existingReqEscs = await ctx.db
+        .query('resourceShortageEscalations')
+        .withIndex('by_request', (q: any) => q.eq('requestId', args.requestId))
+        .collect();
+      const activeForReq = existingReqEscs.filter((e: any) =>
+        isActiveShortageEscalationStatus(e.status)
+      );
+      for (const item of normalizedItems) {
+        const dup = activeForReq.find((e: any) => {
+          if (item.inventoryId && e.inventoryId && String(item.inventoryId) === String(e.inventoryId)) {
+            return true;
+          }
+          const eNames = new Set([
+            String(e.resourceName ?? '').toLowerCase(),
+            ...(e.items ?? []).map((ei: any) => String(ei.resourceName ?? '').toLowerCase()),
+          ]);
+          return eNames.has(item.resourceName.toLowerCase());
+        });
+        if (dup) {
+          throw new ConvexError(
+            `An active shortage escalation (#${dup.escalationCode}) already exists for "${item.resourceName}". View or update the existing escalation instead.`
+          );
+        }
+      }
     }
 
     const foIdsSet = new Set<string>();
@@ -3923,75 +5470,113 @@ export const escalateResourceShortage = mutation({
 
     const now = Date.now();
     const escCode = generateShortCode('SHRT');
+    const uoName = unitOfficer.fullName || user.fullName || 'Unit Officer';
+    const initStatus: ShortageEscalationStatus = args.saveAsDraft
+      ? 'draft'
+      : 'escalated_to_city_admin';
+
     const escalationId = await ctx.db.insert('resourceShortageEscalations', {
       escalationCode: escCode,
       city: unitOfficer.city,
       department: unitOfficer.department,
       requestId: args.requestId,
-      inventoryId: inv?._id,
+      primaryIssueId: validIssues[0]._id,
+      inventoryId: inv?._id ?? primaryItem.inventoryId,
       catalogueId: inv?.catalogueId,
-      resourceName: inv?.resourceName ?? args.resourceName.trim(),
+      resourceName:
+        normalizedItems.length > 1
+          ? `${primaryItem.resourceName} (+${normalizedItems.length - 1} more)`
+          : primaryItem.resourceName,
       resourceCode: inv?.resourceCode,
-      resourceType: inv?.resourceType ?? args.resourceType,
-      unit: inv?.unit ?? args.unit,
-      requiredQuantity: reqQty,
-      availableQuantity: availQty,
-      shortfallQuantity: shortfall,
+      resourceType: inv?.resourceType ?? primaryItem.resourceType,
+      unit: inv?.unit ?? primaryItem.unit,
+      requiredQuantity: totalReqQty,
+      availableQuantity: totalAvailQty,
+      shortfallQuantity: totalShortfall,
+      addressedQuantity: 0,
+      items: normalizedItems,
       affectedIssueIds: validIssues.map((i: any) => i._id),
       affectedIssueCodes: validIssues.map((i: any) => i.issueCode),
       affectedFieldOfficerIds: Array.from(foIdsSet) as Id<'fieldOfficers'>[],
       priority: args.priority,
+      slaDeadline: validIssues[0].slaDeadline ?? undefined,
+      requiredByDate: args.requiredByDate ?? reqDoc?.requiredByDate ?? undefined,
+      operationalImpact: args.operationalImpact?.trim() || undefined,
       slaImpactSummary: args.slaImpactSummary?.trim() || undefined,
       estimatedDelayHours: args.estimatedDelayHours,
       shortageExplanation: explanation,
       escalatedByUserId: user._id,
-      escalatedByName: unitOfficer.fullName || user.fullName || 'Unit Officer',
-      status: 'open',
+      escalatedByName: uoName,
+      status: initStatus,
+      comments: [],
+      reviewHistory: [
+        {
+          action: args.saveAsDraft ? 'escalation_saved_draft' : 'escalated_to_city_admin',
+          newStatus: initStatus,
+          actorUserId: user._id,
+          actorName: uoName,
+          actorRole: 'unit_officer',
+          note: explanation,
+          timestamp: now,
+        },
+      ],
       createdAt: now,
       updatedAt: now,
     });
 
-    if (args.requestId) {
-      const req = await ctx.db.get(args.requestId);
-      if (req) {
-        await ctx.db.patch(req._id, {
-          hasShortageEscalation: true,
-          escalatedShortageId: escalationId,
-          status:
-            req.status === 'pending_approval' || req.status === 'approved'
-              ? 'awaiting_availability'
-              : req.status,
-          history: [
-            ...(req.history ?? []).slice(-49),
-            {
-              action: 'shortage_escalated_to_city_admin',
-              actorUserId: user._id,
-              actorName: unitOfficer.fullName || user.fullName || 'Unit Officer',
-              actorRole: 'unit_officer',
-              note: `Escalation #${escCode}: ${explanation}`,
-              timestamp: now,
-            },
-          ],
-          updatedAt: now,
-        });
-      }
+    if (reqDoc && !args.saveAsDraft) {
+      await ctx.db.patch(reqDoc._id, {
+        hasShortageEscalation: true,
+        escalatedShortageId: escalationId,
+        status:
+          reqDoc.status === 'pending_approval' || reqDoc.status === 'approved'
+            ? 'awaiting_availability'
+            : reqDoc.status,
+        history: [
+          ...(reqDoc.history ?? []).slice(-49),
+          {
+            action: 'shortage_escalated_to_city_admin',
+            actorUserId: user._id,
+            actorName: uoName,
+            actorRole: 'unit_officer',
+            note: `Escalation #${escCode}: ${explanation}`,
+            timestamp: now,
+          },
+        ],
+        updatedAt: now,
+      });
     }
 
-    // Notify City Admins of that city
-    const cityAdmins = await ctx.db
-      .query('cityAdmins')
-      .withIndex('by_city', (q: any) => q.eq('city', unitOfficer.city))
-      .collect();
-    for (const ca of cityAdmins) {
-      await sendResourceNotification(ctx, {
-        userId: String(ca.userId),
-        issueId: validIssues[0]._id,
-        resourceRequestId: args.requestId,
-        title: `Resource Shortage Escalated (${args.priority.toUpperCase()})`,
-        message: `${unitOfficer.fullName} escalated shortage #${escCode} for ${args.resourceName} (shortfall ${shortfall} ${getUnitLabel(args.unit)}).`,
-        type: 'resource_shortage_escalated',
-        dedupeKey: `esc_ca_${escalationId}_${ca._id}`,
-      });
+    if (!args.saveAsDraft) {
+      const cityAdmins = await ctx.db
+        .query('cityAdmins')
+        .withIndex('by_city', (q: any) => q.eq('city', unitOfficer.city))
+        .collect();
+      for (const ca of cityAdmins) {
+        await sendResourceNotification(ctx, {
+          userId: String(ca.userId),
+          issueId: validIssues[0]._id,
+          resourceRequestId: args.requestId,
+          resourceEscalationId: escalationId,
+          title: `Resource Shortage Escalated (${args.priority.toUpperCase()})`,
+          message: `${uoName} escalated shortage #${escCode} for ${primaryItem.resourceName} (shortfall ${totalShortfall} ${getUnitLabel(primaryItem.unit)}).`,
+          type: 'resource_shortage_escalated',
+          dedupeKey: `esc_ca_${escalationId}_${ca._id}`,
+        });
+      }
+
+      if (reqDoc?.fieldOfficerUserId) {
+        await sendResourceNotification(ctx, {
+          userId: String(reqDoc.fieldOfficerUserId),
+          issueId: validIssues[0]._id,
+          resourceRequestId: args.requestId,
+          resourceEscalationId: escalationId,
+          title: 'Shortage Escalated to City Admin',
+          message: `${uoName} escalated shortage #${escCode} for ${primaryItem.resourceName} on #${validIssues[0].issueCode}.`,
+          type: 'resource_shortage_escalated',
+          dedupeKey: `esc_fo_${escalationId}`,
+        });
+      }
     }
 
     await createAuditLog(ctx, {
@@ -4005,12 +5590,17 @@ export const escalateResourceShortage = mutation({
       issueCode: validIssues[0].issueCode,
       city: unitOfficer.city,
       department: unitOfficer.department,
-      newValue: { escCode, shortfall, priority: args.priority },
+      newValue: { escCode, shortfall: totalShortfall, priority: args.priority, itemCount: normalizedItems.length },
       reason: explanation,
       source: 'mobile',
     });
 
-    return { escalationId, escalationCode: escCode, shortfallQuantity: shortfall };
+    return {
+      escalationId,
+      escalationCode: escCode,
+      shortfallQuantity: totalShortfall,
+      status: initStatus,
+    };
   },
 });
 
@@ -4221,9 +5811,74 @@ export const getResourceAnalytics = query({
       .sort((a, b) => b.consumedQty - a.consumedQty || b.requestedQty - a.requestedQty)
       .slice(0, 15);
 
-    const openEscalationsCount = allEscalations.filter(
-      (e: any) => e.status === 'open' || e.status === 'in_review'
+    const partialApprovedRequests = allRequests.filter(
+      (r: any) =>
+        r.status === 'partially_approved' ||
+        r.status === 'partially_issued' ||
+        (r.history ?? []).some((h: any) => h.action === 'partially_approved')
+    );
+    const partialApprovalRate =
+      totalRequests > 0
+        ? Math.round((partialApprovedRequests.length / totalRequests) * 100)
+        : null;
+
+    let externalAllocationsCount = 0;
+    const externalItemsSummary: {
+      resourceName: string;
+      unit: string;
+      confirmedQty: number;
+      issuedQty: number;
+      city: string;
+    }[] = [];
+    let outstandingReturnsUnits = 0;
+
+    for (const req of allRequests) {
+      for (const item of req.items ?? []) {
+        const q = computeLineItemQuantities(item);
+        if (q.sourceType === 'externally_sourced' && item.externalSourcingStatus === 'confirmed') {
+          externalAllocationsCount += 1;
+          externalItemsSummary.push({
+            resourceName: item.resourceName,
+            unit: item.unit,
+            confirmedQty: q.confirmedExternalQuantity,
+            issuedQty: q.issuedQuantity,
+            city: req.city,
+          });
+        }
+        if (
+          q.pendingReturnQuantity > 0 ||
+          (item.returnRequired && q.outstandingUnreconciledIssuedQuantity > 0)
+        ) {
+          outstandingReturnsUnits += Math.max(
+            q.pendingReturnQuantity,
+            q.outstandingUnreconciledIssuedQuantity
+          );
+        }
+      }
+    }
+
+    const openEscalationsCount = allEscalations.filter((e: any) =>
+      isActiveShortageEscalationStatus(e.status)
     ).length;
+    const criticalShortagesCount = allEscalations.filter(
+      (e: any) => isActiveShortageEscalationStatus(e.status) && e.priority === 'critical'
+    ).length;
+    const resolvedEscDurations = allEscalations
+      .filter(
+        (e: any) =>
+          normalizeShortageEscalationStatus(e.status) === 'resolved' &&
+          typeof e.resolvedAt === 'number' &&
+          e.resolvedAt >= e.createdAt
+      )
+      .map((e: any) => e.resolvedAt - e.createdAt);
+    const avgShortageResolutionMinutes =
+      resolvedEscDurations.length > 0
+        ? Math.round(
+            resolvedEscDurations.reduce((a: number, b: number) => a + b, 0) /
+              resolvedEscDurations.length /
+              60_000
+          )
+        : null;
 
     return {
       period: window.period,
@@ -4234,6 +5889,8 @@ export const getResourceAnalytics = query({
       summary: {
         totalRequestsCount: totalRequests,
         approvedRequestsCount: approvedRequests.length,
+        partiallyApprovedRequestsCount: partialApprovedRequests.length,
+        partialApprovalRate,
         fulfilledRequestsCount: fulfilledRequests.length,
         outstandingRequestsCount: pendingOrOutstandingRequests.length,
         approvalRate,
@@ -4245,12 +5902,17 @@ export const getResourceAnalytics = query({
         blockedIssuesDueToShortagesCount: blockedIssueIds.size,
         shortageEscalationsCount: allEscalations.length,
         openShortageEscalationsCount: openEscalationsCount,
+        criticalShortagesCount,
+        avgShortageResolutionMinutes,
         resourceRelatedSlaRiskCount: slaRiskIssueIds.size,
         equipmentUtilizationRate,
         unusedMaterialReturnEvents: unusedReturnsQtyTotalCount,
+        outstandingReturnsCount: outstandingReturnsUnits,
         damageAndLossEvents: damageLossEvents,
+        externalAllocationsCount,
       },
       mostConsumedMaterials,
+      externalItemsSummary,
       byCityUtilization: Array.from(cityUtilizationMap.values()).sort(
         (a, b) => b.requestCount - a.requestCount
       ),

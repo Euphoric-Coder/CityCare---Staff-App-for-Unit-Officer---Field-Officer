@@ -4,11 +4,16 @@ import assert from 'node:assert/strict';
 import {
   ALLOWED_REQUEST_STATUS_TRANSITIONS,
   canTransitionResourceRequestStatus,
+  canTransitionShortageEscalationStatus,
   computeInventoryAvailabilityStatus,
+  computeLineItemQuantities,
   deriveRequestStatusFromItems,
   evaluateIssueResourceReadiness,
   getDeterministicResourceRecommendations,
+  isActiveShortageEscalationStatus,
+  normalizeShortageEscalationStatus,
   validateGeminiResourceSuggestions,
+  validatePositiveUnitQuantity,
 } from '../lib/resourceConfig';
 import * as resources from '../convex/resources';
 import * as workChecklists from '../convex/workChecklists';
@@ -708,35 +713,33 @@ test('Section 29 Edge Cases: Negative stock / double reservation prevention, cro
   });
   assert.equal((await db.get(reqEq.requestId)).status, 'partially_approved');
 
-  // Reserve & double-reserve check
+  // Reserve & double-reserve structured no-op check (V2.5.1)
   await handlerOf(resources.reserveResources)(uoCtx, {
     userId: 'user_uo',
     requestId: reqEq.requestId,
   });
-  await assert.rejects(
-    () =>
-      handlerOf(resources.reserveResources)(uoCtx, {
-        userId: 'user_uo',
-        requestId: reqEq.requestId,
-      }),
-    /unreserved|no eligible/i
-  );
+  const dupReserve = await handlerOf(resources.reserveResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId: reqEq.requestId,
+  });
+  assert.equal(dupReserve.success, false);
+  assert.equal(dupReserve.noOp, true);
+  assert.equal(dupReserve.code, 'ALL_RESERVED');
 
-  // Issue & double-issue check
+  // Issue & double-issue structured no-op check (V2.5.1)
   await handlerOf(resources.issueResources)(uoCtx, {
     userId: 'user_uo',
     requestId: reqEq.requestId,
     collectionLocation: 'Sigra Depot',
   });
-  await assert.rejects(
-    () =>
-      handlerOf(resources.issueResources)(uoCtx, {
-        userId: 'user_uo',
-        requestId: reqEq.requestId,
-        collectionLocation: 'Sigra Depot',
-      }),
-    /already issued|no reserved/i
-  );
+  const dupIssue = await handlerOf(resources.issueResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId: reqEq.requestId,
+    collectionLocation: 'Sigra Depot',
+  });
+  assert.equal(dupIssue.success, false);
+  assert.equal(dupIssue.noOp, true);
+  assert.equal(dupIssue.code, 'NOTHING_READY_TO_ISSUE');
 
   // Ack receipt of 2 ladders & check equipment damage tracking (damaged NOT restored to available)
   await handlerOf(resources.acknowledgeResourceReceipt)(foCtx, {
@@ -1097,7 +1100,7 @@ test('Section 29 Custom Requests Linking & Rework Cycle Separation', async () =>
   assert.equal(cycle2View.requests.length, 1);
   assert.equal(cycle2View.requests[0]._id, rwReq.requestId);
 
-  // Unlinked custom / advisory-recommended items approved without inventoryId can be reserved & issued cleanly
+  // Unlinked custom item is blocked from reservation until sourcing is confirmed via confirmResourceItemSourcing (V2.5.1 Section 8)
   const unlinkedReq = await handlerOf(resources.createResourceRequest)(foCtx, {
     userId: 'user_fo',
     issueId: 'issue_1',
@@ -1118,6 +1121,26 @@ test('Section 29 Custom Requests Linking & Rework Cycle Separation', async () =>
     requestId: unlinkedReq.requestId,
     decision: 'approve_all',
   });
+  await assert.rejects(
+    () =>
+      handlerOf(resources.reserveResources)(uoCtx, {
+        userId: 'user_uo',
+        requestId: unlinkedReq.requestId,
+      }),
+    /sourcing confirmation/i
+  );
+
+  const unlinkedDoc = await db.get(unlinkedReq.requestId);
+  await handlerOf(resources.confirmResourceItemSourcing)(uoCtx, {
+    userId: 'user_uo',
+    requestId: unlinkedReq.requestId,
+    itemId: unlinkedDoc.items[0].itemId,
+    sourcingAction: 'confirm_external',
+    confirmedQuantity: 1,
+    externalVendorOrSource: 'Municipal Emergency Hire Depot',
+    notes: 'Standby portable diesel floodlight confirmed for night shift',
+  });
+
   const resCustom = await handlerOf(resources.reserveResources)(uoCtx, {
     userId: 'user_uo',
     requestId: unlinkedReq.requestId,
@@ -1130,4 +1153,524 @@ test('Section 29 Custom Requests Linking & Rework Cycle Separation', async () =>
   });
   assert.equal(issCustom.issuedTotal, 1);
   assert.equal((await db.get(unlinkedReq.requestId)).status, 'issued');
+});
+
+test('V2.5.1 pure helpers: quantity calculation, unit validation, and escalation state machine', () => {
+  const q = computeLineItemQuantities({
+    requestedQuantity: 10,
+    approvedQuantity: 6,
+    reservedQuantity: 2,
+    issuedQuantity: 4,
+    receivedQuantity: 4,
+    consumedQuantity: 1,
+    returnedQuantity: 1,
+  });
+  assert.equal(q.remainingUnapprovedQuantity, 4);
+  assert.equal(q.unreservedApprovedQuantity, 0);
+  assert.equal(q.reservedReadyToIssueQuantity, 2);
+  assert.equal(q.pendingReceiptQuantity, 0);
+  assert.equal(q.returnableInPossessionQuantity, 2);
+  assert.equal(q.outstandingFulfilmentQuantity, 6);
+
+  assert.equal(validatePositiveUnitQuantity(2, 'pieces', 'Qty').valid, true);
+  assert.equal(validatePositiveUnitQuantity(2.5, 'pieces', 'Qty').valid, false);
+  assert.equal(validatePositiveUnitQuantity(0, 'litres', 'Qty').valid, false);
+  assert.equal(validatePositiveUnitQuantity(2.5, 'litres', 'Qty').valid, false);
+  assert.equal(validatePositiveUnitQuantity(5, 'litres', 'Qty').valid, true);
+
+  assert.equal(normalizeShortageEscalationStatus('open'), 'escalated_to_city_admin');
+  assert.equal(isActiveShortageEscalationStatus('under_review'), true);
+  assert.equal(isActiveShortageEscalationStatus('resolved'), false);
+  assert.equal(canTransitionShortageEscalationStatus('escalated_to_city_admin', 'under_review'), true);
+  assert.equal(canTransitionShortageEscalationStatus('resolved', 'under_review'), false);
+});
+
+test('V2.5.1 Section 19 Complete E2E: partial approve -> escalate -> replenish -> approve remaining -> consume & return', async () => {
+  const db = new InMemoryResourceDb();
+  seedCoreWorld(db);
+  const caCtx = makeCtx(db, 'user_ca');
+  const uoCtx = makeCtx(db, 'user_uo');
+  const foCtx = makeCtx(db, 'user_fo');
+
+  // Step 1: Seed 6 LED Streetlights
+  const { inventoryId: ledId } = await handlerOf(resources.createResourceInventoryItem)(caCtx, {
+    userId: 'user_ca',
+    name: 'LED Streetlight 60W',
+    code: 'EL-LED-E2E',
+    resourceCategory: 'electrical',
+    resourceType: 'consumable_material',
+    unit: 'pieces',
+    initialQuantity: 6,
+    minStockThreshold: 2,
+    storageLocation: 'Sigra Depot',
+    department: 'electricity',
+  });
+
+  // Step 2: FO requests 10 units
+  const reqRes = await handlerOf(resources.createResourceRequest)(foCtx, {
+    userId: 'user_fo',
+    issueId: 'issue_1',
+    items: [
+      {
+        inventoryId: ledId,
+        isCustomRequest: false,
+        resourceName: 'LED Streetlight 60W',
+        resourceType: 'consumable_material',
+        resourceCategory: 'electrical',
+        unit: 'pieces',
+        requestedQuantity: 10,
+      },
+    ],
+    justification: 'Full stretch replacement of burnt poles',
+    priority: 'high',
+  });
+  const requestId = reqRes.requestId;
+  const reqDoc1 = await db.get(requestId);
+  const itemId = reqDoc1.items[0].itemId;
+
+  // Step 3: UO partially approves 6 leaving 4 outstanding
+  await handlerOf(resources.reviewResourceRequest)(uoCtx, {
+    userId: 'user_uo',
+    requestId,
+    decision: 'partial_approve',
+    itemDecisions: [
+      {
+        itemId,
+        approvedQuantity: 6,
+        awaitingQuantity: 4,
+        decisionReason: 'Insufficient inventory: only 6 in Sigra Depot',
+      },
+    ],
+    notes: 'Round 1 partial approval for immediate poles',
+  });
+  const afterPartialApprove = await db.get(requestId);
+  assert.equal(afterPartialApprove.status, 'partially_approved');
+  assert.equal(afterPartialApprove.items[0].requestedQuantity, 10);
+  assert.equal(afterPartialApprove.items[0].approvedQuantity, 6);
+  assert.equal(afterPartialApprove.items[0].approvalRounds.length, 1);
+
+  // Steps 4 & 5: Reserve 6 & Issue 6 -> status MUST stay partially_issued (not issued!)
+  await handlerOf(resources.reserveResources)(uoCtx, { userId: 'user_uo', requestId });
+  await handlerOf(resources.issueResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId,
+    collectionLocation: 'Sigra Depot',
+  });
+  const afterFirstIssue = await db.get(requestId);
+  assert.equal(afterFirstIssue.status, 'partially_issued');
+  assert.equal((await db.get(ledId)).availableQuantity, 0);
+  assert.equal((await db.get(ledId)).issuedQuantity, 6);
+
+  // Step 6: FO acknowledges receipt of 6
+  await handlerOf(resources.acknowledgeResourceReceipt)(foCtx, {
+    userId: 'user_fo',
+    requestId,
+    receipts: [{ itemId, receivedQuantity: 6 }],
+  });
+
+  // Steps 7 & 8: UO escalates shortage for remaining 4; duplicate escalation is prevented
+  const esc = await handlerOf(resources.escalateResourceShortage)(uoCtx, {
+    userId: 'user_uo',
+    requestId,
+    inventoryId: ledId,
+    resourceName: 'LED Streetlight 60W',
+    resourceType: 'consumable_material',
+    unit: 'pieces',
+    requiredQuantity: 10,
+    availableQuantity: 0,
+    shortfallQuantity: 4,
+    affectedIssueIds: ['issue_1'],
+    priority: 'high',
+    shortageExplanation: '4 remaining luminaires needed to complete full stretch',
+  });
+  assert.equal(esc.shortfallQuantity, 4);
+  assert.equal(esc.status, 'escalated_to_city_admin');
+
+  await assert.rejects(
+    () =>
+      handlerOf(resources.escalateResourceShortage)(uoCtx, {
+        userId: 'user_uo',
+        requestId,
+        inventoryId: ledId,
+        resourceName: 'LED Streetlight 60W',
+        resourceType: 'consumable_material',
+        unit: 'pieces',
+        requiredQuantity: 4,
+        availableQuantity: 0,
+        affectedIssueIds: ['issue_1'],
+        priority: 'high',
+        shortageExplanation: 'Duplicate escalation attempt should be rejected',
+      }),
+    /already exists for "LED Streetlight 60W"/i
+  );
+
+  // Step 9: City Admin acknowledges -> status is under_review, NOT resolved
+  await handlerOf(resources.updateShortageEscalation)(caCtx, {
+    userId: 'user_ca',
+    escalationId: esc.escalationId,
+    action: 'acknowledge',
+    note: 'Emergency PO placed for afternoon batch',
+  });
+  assert.equal((await db.get(esc.escalationId)).status, 'under_review');
+
+  // Step 10: City Admin replenishes +2 linked to escalation (partially addressed), then +8 warehouse batch
+  await handlerOf(resources.recordStockAdjustment)(caCtx, {
+    userId: 'user_ca',
+    inventoryId: ledId,
+    adjustmentType: 'add',
+    quantity: 2,
+    reason: 'Warehouse emergency transfer batch #1',
+    replenishmentReference: 'PO-76',
+    associatedEscalationId: esc.escalationId,
+  });
+  assert.equal((await db.get(esc.escalationId)).status, 'partially_addressed');
+  await handlerOf(resources.recordStockAdjustment)(caCtx, {
+    userId: 'user_ca',
+    inventoryId: ledId,
+    adjustmentType: 'add',
+    quantity: 8,
+    reason: 'Warehouse batch #PO-77 received',
+    replenishmentReference: 'PO-77',
+  });
+  assert.equal((await db.get(ledId)).availableQuantity, 10);
+
+  // Step 11: UO approves remaining 4 cumulatively using approve_remaining
+  const beforeRound2 = await db.get(requestId);
+  await handlerOf(resources.reviewResourceRequest)(uoCtx, {
+    userId: 'user_uo',
+    requestId,
+    decision: 'approve_remaining',
+    expectedVersion: beforeRound2.version,
+    notes: 'Round 2 approved after PO-77 stock arrival',
+  });
+  const afterRound2 = await db.get(requestId);
+  assert.equal(afterRound2.items[0].approvedQuantity, 10);
+  assert.equal(afterRound2.items[0].approvalRounds.length, 2);
+
+  // Steps 12 & 13: Reserve 4 & Issue 4 -> since batch 1 (6) was already received, status moves to 'in_use' with all 10 issued
+  await handlerOf(resources.reserveResources)(uoCtx, { userId: 'user_uo', requestId });
+  await handlerOf(resources.issueResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId,
+    collectionLocation: 'Sigra Depot',
+  });
+  const afterRound2Issue = await db.get(requestId);
+  assert.equal(afterRound2Issue.status, 'in_use');
+  assert.equal(afterRound2Issue.items[0].issuedQuantity, 10);
+  assert.equal((await db.get(ledId)).availableQuantity, 6);
+  assert.equal((await db.get(ledId)).issuedQuantity, 10);
+
+  // Step 14: FO acknowledges remaining 4 (cumulative total received 10) -> status moves to 'received'
+  await handlerOf(resources.acknowledgeResourceReceipt)(foCtx, {
+    userId: 'user_fo',
+    requestId,
+    receipts: [{ itemId, receivedQuantity: 10 }],
+  });
+  assert.equal((await db.get(requestId)).status, 'received');
+
+  // Resolve escalation officially
+  await handlerOf(resources.resolveResourceShortageEscalation)(caCtx, {
+    userId: 'user_ca',
+    escalationId: esc.escalationId,
+    resolutionType: 'restocked',
+    resolutionNotes: 'All 4 remaining units issued and received by officer',
+    addressedQuantity: 4,
+  });
+  assert.equal((await db.get(esc.escalationId)).status, 'resolved');
+
+  // Steps 15 & 16: GPS check-in at Dashashwamedh coordinates ('assigned' -> 'start_work'), consume 8, return 2
+  await handlerOf(fieldVisits.checkInToIssue)(foCtx, {
+    userId: 'user_fo',
+    issueId: 'issue_1',
+    latitude: 25.3069,
+    longitude: 83.0104,
+    accuracy: 10,
+    visitPurpose: 'start_work',
+  });
+  await handlerOf(resources.recordResourceConsumption)(foCtx, {
+    userId: 'user_fo',
+    requestId,
+    itemId,
+    consumedDelta: 8,
+  });
+  await handlerOf(resources.requestResourceReturn)(foCtx, {
+    userId: 'user_fo',
+    requestId,
+    itemId,
+    returnQuantity: 2,
+    condition: 'operational',
+  });
+  await handlerOf(resources.confirmResourceReturn)(uoCtx, {
+    userId: 'user_uo',
+    requestId,
+    itemId,
+    returnedGoodQuantity: 2,
+    damagedOrLostQuantity: 0,
+    condition: 'operational',
+  });
+
+  // Steps 17 & 18 & 19: Request status completed & final inventory balances reconciled
+  assert.equal((await db.get(requestId)).status, 'completed');
+  const finalLed = await db.get(ledId);
+  assert.equal(finalLed.availableQuantity, 8);
+  assert.equal(finalLed.consumedQuantity, 8);
+  assert.equal(finalLed.reservedQuantity, 0);
+  assert.equal(finalLed.issuedQuantity, 0);
+});
+
+test('V2.5.1 escalation lifecycle, alternative accept/decline, external sourcing, and cross-city isolation', async () => {
+  const db = new InMemoryResourceDb();
+  seedCoreWorld(db);
+  const caCtx = makeCtx(db, 'user_ca');
+  const caOtherCtx = makeCtx(db, 'user_ca_other');
+  const uoCtx = makeCtx(db, 'user_uo');
+  const foCtx = makeCtx(db, 'user_fo');
+
+  const { inventoryId: altLedId } = await handlerOf(resources.createResourceInventoryItem)(caCtx, {
+    userId: 'user_ca',
+    name: 'LED Streetlight 70W Warm',
+    code: 'EL-LED-70W',
+    resourceCategory: 'electrical',
+    resourceType: 'consumable_material',
+    unit: 'pieces',
+    initialQuantity: 5,
+    minStockThreshold: 1,
+    storageLocation: 'Sigra Depot',
+    department: 'electricity',
+  });
+
+  // FO creates request with custom unstocked transformer
+  const reqRes = await handlerOf(resources.createResourceRequest)(foCtx, {
+    userId: 'user_fo',
+    issueId: 'issue_1',
+    items: [
+      {
+        isCustomRequest: true,
+        resourceName: 'Pole-Mounted Surge Arrester',
+        resourceType: 'consumable_material',
+        resourceCategory: 'electrical',
+        unit: 'pieces',
+        requestedQuantity: 3,
+      },
+    ],
+    justification: 'Replacement surge protection unit',
+  });
+  await handlerOf(resources.reviewResourceRequest)(uoCtx, {
+    userId: 'user_uo',
+    requestId: reqRes.requestId,
+    decision: 'approve_all',
+  });
+
+  const esc = await handlerOf(resources.escalateResourceShortage)(uoCtx, {
+    userId: 'user_uo',
+    requestId: reqRes.requestId,
+    resourceName: 'Pole-Mounted Surge Arrester',
+    resourceType: 'consumable_material',
+    unit: 'pieces',
+    requiredQuantity: 3,
+    availableQuantity: 0,
+    affectedIssueIds: ['issue_1'],
+    priority: 'critical',
+    shortageExplanation: 'Unstocked specialized electrical component',
+  });
+
+  // Cross-city admin (Lucknow) must be rejected when accessing Varanasi escalation
+  await assert.rejects(
+    () =>
+      handlerOf(resources.updateShortageEscalation)(caOtherCtx, {
+        userId: 'user_ca_other',
+        escalationId: esc.escalationId,
+        action: 'acknowledge',
+      }),
+    /unauthorized|city/i
+  );
+
+  // City Admin proposes an alternative from warehouse inventory
+  await handlerOf(resources.updateShortageEscalation)(caCtx, {
+    userId: 'user_ca',
+    escalationId: esc.escalationId,
+    action: 'propose_alternative',
+    alternativeInventoryId: altLedId,
+    note: 'Use 70W Warm retrofit kit until arrester arrives',
+  });
+  assert.equal((await db.get(esc.escalationId)).status, 'alternative_proposed');
+
+  // UO declines alternative -> returns to under_review with reason logged
+  await handlerOf(resources.respondToEscalationAlternative)(uoCtx, {
+    userId: 'user_uo',
+    escalationId: esc.escalationId,
+    decision: 'decline',
+    notes: 'Different mounting bracket incompatible',
+  });
+  assert.equal((await db.get(esc.escalationId)).status, 'under_review');
+
+  // City Admin proposes again & UO accepts -> originalRequestedResourceName preserved and item linked
+  await handlerOf(resources.updateShortageEscalation)(caCtx, {
+    userId: 'user_ca',
+    escalationId: esc.escalationId,
+    action: 'propose_alternative',
+    alternativeInventoryId: altLedId,
+    note: 'Adapter bracket included with LED 70W Warm unit',
+  });
+  await handlerOf(resources.respondToEscalationAlternative)(uoCtx, {
+    userId: 'user_uo',
+    escalationId: esc.escalationId,
+    decision: 'accept',
+    notes: 'Adapter confirmed compatible',
+  });
+  const linkedReq = await db.get(reqRes.requestId);
+  assert.equal(linkedReq.items[0].originalRequestedResourceName, 'Pole-Mounted Surge Arrester');
+  assert.equal(linkedReq.items[0].alternativeInventoryId, altLedId);
+});
+
+test('V2.5.1 validation guards, stale version protection, planner partial readiness & analytics metrics', async () => {
+  const db = new InMemoryResourceDb();
+  seedCoreWorld(db);
+  const caCtx = makeCtx(db, 'user_ca');
+  const uoCtx = makeCtx(db, 'user_uo');
+  const foCtx = makeCtx(db, 'user_fo');
+
+  const { inventoryId: pipeId } = await handlerOf(resources.createResourceInventoryItem)(caCtx, {
+    userId: 'user_ca',
+    name: 'HDPE Conduit Pipe',
+    code: 'EL-PIPE-10',
+    resourceCategory: 'electrical',
+    resourceType: 'consumable_material',
+    unit: 'pieces',
+    initialQuantity: 3,
+    minStockThreshold: 1,
+    storageLocation: 'Central Store',
+    department: 'electricity',
+  });
+
+  const req = await handlerOf(resources.createResourceRequest)(foCtx, {
+    userId: 'user_fo',
+    issueId: 'issue_1',
+    items: [
+      {
+        inventoryId: pipeId,
+        isCustomRequest: false,
+        resourceName: 'HDPE Conduit Pipe',
+        resourceType: 'consumable_material',
+        resourceCategory: 'electrical',
+        unit: 'pieces',
+        requestedQuantity: 5,
+      },
+    ],
+    justification: 'Underground conduit trenching',
+  });
+  const itemId = (await db.get(req.requestId)).items[0].itemId;
+
+  // Reject fractional quantity on whole-unit item
+  await assert.rejects(
+    () =>
+      handlerOf(resources.reviewResourceRequest)(uoCtx, {
+        userId: 'user_uo',
+        requestId: req.requestId,
+        decision: 'partial_approve',
+        itemDecisions: [{ itemId, approvedQuantity: 1.5, decisionReason: 'Test fractional' }],
+      }),
+    /whole number|positive/i
+  );
+
+  // Partial approve 3 out of 5 -> issue resourceReadiness should become partially_available (non-blocking in planner)
+  await handlerOf(resources.reviewResourceRequest)(uoCtx, {
+    userId: 'user_uo',
+    requestId: req.requestId,
+    decision: 'partial_approve',
+    expectedVersion: 1,
+    itemDecisions: [{ itemId, approvedQuantity: 3, awaitingQuantity: 2, decisionReason: 'Partial stock released' }],
+  });
+
+  // Stale expectedVersion check must return structured STALE_REQUEST conflict response
+  const staleRes = await handlerOf(resources.reviewResourceRequest)(uoCtx, {
+    userId: 'user_uo',
+    requestId: req.requestId,
+    decision: 'approve_remaining',
+    expectedVersion: 1,
+  });
+  assert.equal(staleRes.success, false);
+  assert.equal(staleRes.noOp, true);
+  assert.equal(staleRes.code, 'STALE_REQUEST');
+  assert.match(staleRes.message, /changed|refresh/i);
+
+  // Escalate remaining 2 and check planner & analytics outputs
+  await handlerOf(resources.reserveResources)(uoCtx, { userId: 'user_uo', requestId: req.requestId });
+  await handlerOf(resources.issueResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId: req.requestId,
+    collectionLocation: 'Central Store',
+  });
+  const esc = await handlerOf(resources.escalateResourceShortage)(uoCtx, {
+    userId: 'user_uo',
+    requestId: req.requestId,
+    inventoryId: pipeId,
+    resourceName: 'HDPE Conduit Pipe',
+    resourceType: 'consumable_material',
+    unit: 'pieces',
+    requiredQuantity: 5,
+    availableQuantity: 0,
+    shortfallQuantity: 2,
+    affectedIssueIds: ['issue_1'],
+    priority: 'high',
+    shortageExplanation: 'Need 2 more conduit sections',
+  });
+
+  const analytics = await handlerOf(resources.getResourceAnalytics)(caCtx, { requesterUserId: 'user_ca' });
+  assert.equal(analytics.summary.totalRequestsCount >= 1, true);
+  assert.equal(analytics.summary.partialApprovalRate > 0, true);
+  assert.equal(analytics.summary.shortageEscalationsCount >= 1, true);
+  assert.equal(analytics.summary.openShortageEscalationsCount >= 1, true);
+
+  // Verify planner hydration flags driftReasons when issue was flagged blocked and resources become partially/ready again
+  const today = new Date().toISOString().slice(0, 10);
+  await db.insert('fieldOfficerWorkPlans', {
+    fieldOfficerId: 'fo_1',
+    fieldOfficerUserId: 'user_fo',
+    city: 'Varanasi',
+    department: 'electricity',
+    planningDate: today,
+    planningMode: 'balanced',
+    status: 'active',
+    planRevision: 1,
+    needsRecalculation: true,
+    orderedTasks: [
+      {
+        issueId: 'issue_1',
+        issueCode: 'EL-001',
+        title: 'Streetlight repair',
+        category: 'electricity',
+        priority: 'high',
+        status: 'in_progress',
+        orderIndex: 0,
+        bucket: 'blocked',
+        priorityScore: 70,
+        estimatedWorkMinutes: 45,
+        distanceFromPrevMeters: 1200,
+        estimatedTravelMinutes: 5,
+        isPinned: false,
+        isDeferred: false,
+      },
+    ],
+    estimatedStraightLineDistanceMeters: 1200,
+    estimatedTravelMinutes: 5,
+    estimatedWorkMinutes: 45,
+    generatedAt: Date.now(),
+    lastUpdatedAt: Date.now(),
+  });
+  await handlerOf(resources.resolveResourceShortageEscalation)(caCtx, {
+    userId: 'user_ca',
+    escalationId: esc.escalationId,
+    resolutionType: 'restocked',
+    resolutionNotes: 'Conduits restocked',
+    addressedQuantity: 2,
+  });
+  const planView = await handlerOf(workPlans.getFieldOfficerDailyPlan)(foCtx, {
+    userId: 'user_fo',
+    planningDate: today,
+    timezoneOffsetMinutes: 0,
+  });
+  assert.equal(planView.hasPersistedPlan, true);
+  assert.equal(Boolean(planView.needsRecalculation), true);
+  assert.equal(Array.isArray(planView.driftReasons) && planView.driftReasons.length > 0, true);
 });

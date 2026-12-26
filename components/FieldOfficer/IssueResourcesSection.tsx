@@ -41,9 +41,12 @@ import { useAction, useMutation, useQuery } from 'convex/react';
 import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import {
+  computeLineItemQuantities,
   getResourceConditionLabel,
   getResourceRequestStatusLabel,
+  getResourceSourceTypeLabel,
   getResourceTypeLabel,
+  getShortageEscalationStatusLabel,
   getUnitLabel,
   isConsumableResourceType,
   RESOURCE_CATEGORY_VALUES,
@@ -59,11 +62,13 @@ import { getSpatialTheme } from 'lib/spatialTheme';
 import {
   FuturisticBeaconBadge,
   RadialTelemetryRing,
+  ResourceFulfilmentProgressBar,
   ResourceLifecycleStepper,
   SpatialGlassCard,
   StockHealthBar,
   formatQuantityWithUnit,
   formatResourceTimestamp,
+  getEscalationStatusTone,
   getRequestStatusTone,
   getResourceTypeVisual,
 } from 'components/shared/ResourceUiPrimitives';
@@ -1001,18 +1006,55 @@ export default function IssueResourcesSection({
                     </View>
                   )}
 
+                  {/* Linked Shortage Escalations Tracker (No GPS Required) */}
+                  {Array.isArray(req.escalations) && req.escalations.length > 0 && (
+                    <View style={{ gap: 6 }}>
+                      {req.escalations.map((esc: any) => {
+                        const escTone = getEscalationStatusTone(esc.normalizedStatus ?? esc.status, isDark);
+                        return (
+                          <View
+                            key={String(esc._id)}
+                            style={{
+                              padding: 10,
+                              borderRadius: 12,
+                              backgroundColor: escTone.bg,
+                              borderWidth: 1,
+                              borderColor: escTone.border,
+                              gap: 4,
+                            }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+                                <AlertTriangle size={12} color={escTone.text} />
+                                <Text style={{ fontSize: 11, fontWeight: '900', color: escTone.text }} numberOfLines={1}>
+                                  Shortage #{esc.escalationCode} · {esc.addressedQuantity ?? 0}/{esc.shortfallQuantity} addressed
+                                </Text>
+                              </View>
+                              <Text style={{ fontSize: 10, fontWeight: '900', color: escTone.text }}>
+                                {(esc.statusLabel ?? getShortageEscalationStatusLabel(esc.status)).toUpperCase()}
+                              </Text>
+                            </View>
+                            {esc.alternativeResourceName && (
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.accentCyan }}>
+                                Proposed Alternative: {esc.alternativeResourceName}
+                              </Text>
+                            )}
+                            {esc.resolutionNotes && (
+                              <Text style={{ fontSize: 11, color: spatial.textPrimary }}>
+                                City Admin Update: {esc.resolutionNotes}
+                              </Text>
+                            )}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
+
                   {/* Line Items Sub-Cards */}
                   {(req.items ?? []).map((item: any) => {
                     const visual = getResourceTypeVisual(item.resourceType, isDark);
                     const TypeIcon = visual.Icon;
-                    const unreturnedPossession = Math.max(
-                      0,
-                      (item.receivedQuantity ?? 0) -
-                        (item.consumedQuantity ?? 0) -
-                        (item.damagedQuantity ?? 0) -
-                        (item.returnedQuantity ?? 0) -
-                        (item.pendingReturnQuantity ?? 0)
-                    );
+                    const q = computeLineItemQuantities(item);
+                    const unreturnedPossession = q.returnableInPossessionQuantity;
                     return (
                       <View
                         key={item.itemId}
@@ -1047,23 +1089,9 @@ export default function IssueResourcesSection({
                             <Text style={{ fontSize: 13.5, fontWeight: '800', color: spatial.textPrimary }}>
                               {item.resourceName}
                             </Text>
-                            <Text
-                              style={{
-                                fontSize: 10.5,
-                                color: spatial.textSecondary,
-                                fontVariant: ['tabular-nums'],
-                              }}>
-                              Appr {item.approvedQuantity} · Iss {item.issuedQuantity} · Rec{' '}
-                              {item.receivedQuantity}
-                              {isConsumableResourceType(item.resourceType)
-                                ? ` · Used ${item.consumedQuantity}`
-                                : ''}
-                              {(item.returnedQuantity ?? 0) > 0
-                                ? ` · Ret ${item.returnedQuantity}`
-                                : ''}
-                              {(item.pendingReturnQuantity ?? 0) > 0
-                                ? ` · Pending Ret ${item.pendingReturnQuantity}`
-                                : ''}
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: spatial.textMuted }}>
+                              {getResourceSourceTypeLabel(q.sourceType)}
+                              {item.externalVendorOrSource ? ` · ${item.externalVendorOrSource}` : ''}
                             </Text>
                           </View>
                           <View
@@ -1080,10 +1108,76 @@ export default function IssueResourcesSection({
                                 color: spatial.accentBright,
                                 fontVariant: ['tabular-nums'],
                               }}>
-                              {formatQuantityWithUnit(item.requestedQuantity, getUnitLabel(item.unit))}
+                              Req {formatQuantityWithUnit(item.requestedQuantity, getUnitLabel(item.unit))}
                             </Text>
                           </View>
                         </View>
+
+                        <ResourceFulfilmentProgressBar
+                          requested={q.requestedQuantity}
+                          approved={q.approvedQuantity}
+                          issued={q.issuedQuantity}
+                          isDark={isDark}
+                        />
+
+                        {/* Explicit Quantity Breakdown Grid */}
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                          {[
+                            { label: 'Requested', val: q.requestedQuantity, col: spatial.textPrimary },
+                            { label: 'Approved', val: q.approvedQuantity, col: spatial.accentBright },
+                            { label: 'Reserved', val: q.reservedQuantity, col: '#8B5CF6' },
+                            { label: 'Issued', val: q.issuedQuantity, col: spatial.accentCyan },
+                            { label: 'Received', val: q.receivedQuantity, col: spatial.textSecondary },
+                            {
+                              label: 'Outstanding',
+                              val: q.outstandingFulfilmentQuantity,
+                              col: q.outstandingFulfilmentQuantity > 0 ? spatial.warning : spatial.textMuted,
+                            },
+                          ].map((cell) => (
+                            <View
+                              key={cell.label}
+                              style={{
+                                minWidth: '30%',
+                                flex: 1,
+                                paddingVertical: 4.5,
+                                paddingHorizontal: 6,
+                                borderRadius: 8,
+                                backgroundColor: spatial.surfaceMuted,
+                                alignItems: 'center',
+                              }}>
+                              <Text
+                                style={{
+                                  fontSize: 11.5,
+                                  fontWeight: '900',
+                                  color: cell.col,
+                                  fontVariant: ['tabular-nums'],
+                                }}>
+                                {cell.val}
+                              </Text>
+                              <Text style={{ fontSize: 9, fontWeight: '700', color: spatial.textMuted }}>
+                                {cell.label}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+
+                        {((item.consumedQuantity ?? 0) > 0 ||
+                          (item.returnedQuantity ?? 0) > 0 ||
+                          (item.pendingReturnQuantity ?? 0) > 0) && (
+                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: spatial.accentBright }}>
+                            {isConsumableResourceType(item.resourceType) ? `Consumed: ${item.consumedQuantity}` : ''}
+                            {(item.returnedQuantity ?? 0) > 0 ? ` · Returned: ${item.returnedQuantity}` : ''}
+                            {(item.pendingReturnQuantity ?? 0) > 0
+                              ? ` · Pending Return: ${item.pendingReturnQuantity}`
+                              : ''}
+                          </Text>
+                        )}
+
+                        {item.decisionReason && (q.remainingUnapprovedQuantity > 0 || q.approvedQuantity < q.requestedQuantity) && (
+                          <Text style={{ fontSize: 10.5, color: spatial.warning, fontWeight: '700' }}>
+                            Partial Approval Note: {item.decisionReason}
+                          </Text>
+                        )}
 
                         {item.checklistItemTitle && (
                           <View

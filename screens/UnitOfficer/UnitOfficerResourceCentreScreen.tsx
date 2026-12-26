@@ -46,22 +46,30 @@ import { api } from 'convex/_generated/api';
 import { Id } from 'convex/_generated/dataModel';
 import { useUser } from 'context/UserContext';
 import {
+  PARTIAL_APPROVAL_REASONS,
   ResourceCondition,
+  computeLineItemQuantities,
   getResourceAvailabilityLabel,
   getResourceRequestStatusLabel,
+  getResourceSourceTypeLabel,
   getResourceTypeLabel,
+  getShortageEscalationStatusLabel,
   getUnitLabel,
+  isActiveShortageEscalationStatus,
+  normalizeShortageEscalationStatus,
 } from 'lib/resourceConfig';
 import { getSpatialTheme } from 'lib/spatialTheme';
 import {
   FuturisticBeaconBadge,
   RadialTelemetryRing,
+  ResourceFulfilmentProgressBar,
   ResourceLifecycleStepper,
   SpatialGlassCard,
   StockHealthBar,
   formatQuantityWithUnit,
   formatResourceTimestamp,
   getAvailabilityTone,
+  getEscalationStatusTone,
   getRequestStatusTone,
   getResourceTypeVisual,
 } from 'components/shared/ResourceUiPrimitives';
@@ -117,6 +125,9 @@ export default function UnitOfficerResourceCentreScreen() {
   const issueResources = useMutation(api.resources.issueResources);
   const confirmReturn = useMutation(api.resources.confirmResourceReturn);
   const escalateShortage = useMutation(api.resources.escalateResourceShortage);
+  const confirmItemSourcing = useMutation(api.resources.confirmResourceItemSourcing);
+  const respondEscalationAlt = useMutation(api.resources.respondToEscalationAlternative);
+  const updateShortageEsc = useMutation(api.resources.updateShortageEscalation);
 
   const [activeTab, setActiveTab] = useState<UOTabKey>('pending');
   const [searchQuery, setSearchQuery] = useState('');
@@ -125,16 +136,43 @@ export default function UnitOfficerResourceCentreScreen() {
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [selectedReqId, setSelectedReqId] = useState<string | null>(null);
   const [isMutating, setIsMutating] = useState(false);
+  const [actionBanner, setActionBanner] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
 
-  // Review / Issuance / Escalation form states inside Detail Sheet
+  // Review Draft / Issuance / Escalation form states inside Detail Sheet
   const [itemApprovedQty, setItemApprovedQty] = useState<Record<string, string>>({});
+  const [itemPartialReason, setItemPartialReason] = useState<Record<string, string>>({});
+  const [draftedPartialItems, setDraftedPartialItems] = useState<Record<string, boolean>>({});
   const [itemAltInvId, setItemAltInvId] = useState<Record<string, string>>({});
   const [altPickerItemId, setAltPickerItemId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [decisionNote, setDecisionNote] = useState('');
   const [reviewValidationError, setReviewValidationError] = useState<string | null>(null);
   const [collectionLocation, setCollectionLocation] = useState('Central Municipal Depot');
-  const [escalateReason, setEscalateReason] = useState('');
+
+  // Apply Partial Quantity Modal state (updates draft before final confirmation)
+  const [partialModalItem, setPartialModalItem] = useState<any | null>(null);
+  const [partialQtyInput, setPartialQtyInput] = useState('');
+  const [partialReasonPreset, setPartialReasonPreset] = useState<string>(PARTIAL_APPROVAL_REASONS[0]);
+  const [partialCustomReason, setPartialCustomReason] = useState('');
+  const [partialModalError, setPartialModalError] = useState<string | null>(null);
+
+  // Sourcing Confirmation Modal state for custom/unlinked items
+  const [sourcingItem, setSourcingItem] = useState<any | null>(null);
+  const [sourcingSourceName, setSourcingSourceName] = useState('');
+  const [sourcingQty, setSourcingQty] = useState('');
+  const [sourcingNotes, setSourcingNotes] = useState('');
+
+  // Multi-Item Shortage Escalation Modal state
+  const [showEscalationModal, setShowEscalationModal] = useState(false);
+  const [escSelectedItems, setEscSelectedItems] = useState<Record<string, boolean>>({});
+  const [escItemQtyMap, setEscItemQtyMap] = useState<Record<string, string>>({});
+  const [escImpact, setEscImpact] = useState('');
+  const [escExplanation, setEscExplanation] = useState('');
+  const [viewingEscalation, setViewingEscalation] = useState<any | null>(null);
+  const [escAltNotes, setEscAltNotes] = useState('');
 
   // Confirm Return modal state
   const [returnItemCtx, setReturnItemCtx] = useState<{ req: any; item: any } | null>(null);
@@ -170,10 +208,15 @@ export default function UnitOfficerResourceCentreScreen() {
     let base = requests;
     if (activeTab === 'pending') {
       base = requests.filter(
-        (r: any) => r.status === 'pending_approval' || r.status === 'partially_approved'
+        (r: any) =>
+          r.status === 'pending_approval' ||
+          r.status === 'partially_approved' ||
+          (r.items ?? []).some((i: any) => computeLineItemQuantities(i).remainingUnapprovedQuantity > 0)
       );
     } else if (activeTab === 'approved') {
-      base = requests.filter((r: any) => r.status === 'approved' || r.status === 'partially_approved');
+      base = requests.filter((r: any) =>
+        ['approved', 'partially_approved', 'partially_issued'].includes(r.status)
+      );
     } else if (activeTab === 'issued') {
       base = requests.filter((r: any) =>
         ['partially_issued', 'issued', 'received', 'in_use', 'completed'].includes(r.status)
@@ -184,12 +227,15 @@ export default function UnitOfficerResourceCentreScreen() {
           (i: any) =>
             (i.pendingReturnQuantity ?? 0) > 0 ||
             (i.returnRequired &&
-              (i.issuedQuantity ?? 0) > (i.returnedQuantity ?? 0) + (i.damagedQuantity ?? 0))
+              computeLineItemQuantities(i).outstandingUnreconciledIssuedQuantity > 0)
         )
       );
     } else if (activeTab === 'shortages') {
       base = requests.filter(
-        (r: any) => r.status === 'awaiting_availability' || r.hasShortageEscalation
+        (r: any) =>
+          r.status === 'awaiting_availability' ||
+          r.hasShortageEscalation ||
+          (r.items ?? []).some((i: any) => computeLineItemQuantities(i).remainingUnapprovedQuantity > 0)
       );
     }
 
@@ -233,37 +279,117 @@ export default function UnitOfficerResourceCentreScreen() {
   const openRequestDetail = (req: any) => {
     Haptics.selectionAsync().catch(() => {});
     const qtyMap: Record<string, string> = {};
+    const reasonMap: Record<string, string> = {};
     const altMap: Record<string, string> = {};
     for (const item of req.items ?? []) {
+      const q = computeLineItemQuantities(item);
+      // Pre-fill cumulative target cleanly: if partially approved & new stock arrived, default to min(req, prevApproved + liveAvail) or requested
       qtyMap[item.itemId] = String(
-        item.approvedQuantity > 0 ? item.approvedQuantity : item.requestedQuantity
+        q.approvedQuantity > 0 ? item.approvedQuantity : item.requestedQuantity
       );
+      if (item.decisionReason) reasonMap[item.itemId] = item.decisionReason;
       if (item.alternativeInventoryId) altMap[item.itemId] = String(item.alternativeInventoryId);
     }
     setItemApprovedQty(qtyMap);
+    setItemPartialReason(reasonMap);
+    setDraftedPartialItems({});
     setItemAltInvId(altMap);
     setAltPickerItemId(null);
     setShowHistory(false);
     setDecisionNote('');
     setReviewValidationError(null);
-    setEscalateReason('');
+    setActionBanner(null);
     if (req.collectionLocation) setCollectionLocation(req.collectionLocation);
     setSelectedReqId(String(req._id));
   };
 
-  const adjustItemApprovedQty = (itemId: string, delta: number, maxFallback = 500) => {
+  const getMaxApprovableLimitForItem = (item: any) => {
+    const q = computeLineItemQuantities(item);
+    const liveAvail = typeof item.liveAvailableQuantity === 'number' ? item.liveAvailableQuantity : null;
+    if (liveAvail !== null) {
+      return Math.min(q.requestedQuantity, q.approvedQuantity + Math.max(0, liveAvail));
+    }
+    if (q.sourceType === 'externally_sourced' && q.confirmedExternalQuantity > 0) {
+      return Math.min(q.requestedQuantity, q.confirmedExternalQuantity);
+    }
+    return q.requestedQuantity;
+  };
+
+  const openPartialQuantityModal = (item: any) => {
     Haptics.selectionAsync().catch(() => {});
-    setItemApprovedQty((prev) => {
-      const curr = Math.max(0, Math.round(Number(prev[itemId] ?? 0) || 0));
-      const next = Math.max(0, Math.min(maxFallback, curr + delta));
-      return { ...prev, [itemId]: String(next) };
+    const q = computeLineItemQuantities(item);
+    const minAllowed = Math.max(0, q.issuedQuantity + q.reservedQuantity);
+    const currentDraft = Math.round(Number(itemApprovedQty[item.itemId] ?? q.approvedQuantity));
+    const maxAvail = Math.max(minAllowed, getMaxApprovableLimitForItem(item));
+    const initialVal =
+      currentDraft > minAllowed && currentDraft <= q.requestedQuantity
+        ? currentDraft
+        : Math.max(minAllowed, Math.min(q.requestedQuantity, maxAvail));
+    setPartialModalItem(item);
+    setPartialQtyInput(String(initialVal));
+    const existingReason = itemPartialReason[item.itemId] || item.decisionReason || '';
+    const matchedPreset = (PARTIAL_APPROVAL_REASONS as readonly string[]).find(
+      (r) => existingReason.startsWith(r)
+    );
+    setPartialReasonPreset(matchedPreset ?? PARTIAL_APPROVAL_REASONS[0]);
+    setPartialCustomReason(
+      matchedPreset ? existingReason.slice(matchedPreset.length).replace(/^[:\s-]+/, '') : existingReason
+    );
+    setPartialModalError(null);
+  };
+
+  const handleApplyPartialDraft = () => {
+    if (!partialModalItem) return;
+    const q = computeLineItemQuantities(partialModalItem);
+    const minAllowed = Math.max(0, q.issuedQuantity + q.reservedQuantity);
+    const parsed = Math.round(Number(partialQtyInput));
+    if (!Number.isFinite(parsed) || parsed < minAllowed || parsed > q.requestedQuantity) {
+      setPartialModalError(
+        `Enter a whole quantity between ${minAllowed} (committed) and ${q.requestedQuantity} (requested).`
+      );
+      return;
+    }
+    const combinedReason =
+      partialReasonPreset === 'Other reason'
+        ? partialCustomReason.trim()
+        : partialCustomReason.trim()
+          ? `${partialReasonPreset}: ${partialCustomReason.trim()}`
+          : partialReasonPreset;
+    if (parsed < q.requestedQuantity && combinedReason.length < 5) {
+      setPartialModalError('Select or enter a clear partial approval reason (min 5 chars).');
+      return;
+    }
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    setItemApprovedQty((prev) => ({ ...prev, [partialModalItem.itemId]: String(parsed) }));
+    setItemPartialReason((prev) => ({ ...prev, [partialModalItem.itemId]: combinedReason }));
+    setDraftedPartialItems((prev) => ({ ...prev, [partialModalItem.itemId]: true }));
+    if (!decisionNote.trim()) {
+      setDecisionNote(combinedReason);
+    }
+    setActionBanner({
+      type: 'info',
+      message: `Draft updated for ${partialModalItem.resourceName}: ${parsed}/${q.requestedQuantity}. Confirm review below to apply.`,
     });
+    setPartialModalItem(null);
+  };
+
+  const adjustItemApprovedQty = (item: any, delta: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    const q = computeLineItemQuantities(item);
+    const minAllowed = Math.max(0, q.issuedQuantity + q.reservedQuantity);
+    setItemApprovedQty((prev) => {
+      const curr = Math.max(minAllowed, Math.round(Number(prev[item.itemId] ?? q.approvedQuantity) || 0));
+      const next = Math.max(minAllowed, Math.min(q.requestedQuantity, curr + delta));
+      return { ...prev, [item.itemId]: String(next) };
+    });
+    setDraftedPartialItems((prev) => ({ ...prev, [item.itemId]: true }));
   };
 
   const handleReviewAction = async (
     decision:
       | 'approve_all'
       | 'partial_approve'
+      | 'approve_remaining'
       | 'reject'
       | 'request_clarification'
       | 'suggest_alternative'
@@ -288,13 +414,20 @@ export default function UnitOfficerResourceCentreScreen() {
     }
 
     const itemDecisions = (selectedReq.items ?? []).map((item: any) => {
-      const appr = Math.max(
-        0,
-        Math.min(
-          item.requestedQuantity,
-          Math.round(Number(itemApprovedQty[item.itemId] ?? item.requestedQuantity))
-        )
-      );
+      const q = computeLineItemQuantities(item);
+      const minAllowed = Math.max(0, q.issuedQuantity + q.reservedQuantity);
+      const appr =
+        decision === 'approve_all' || decision === 'approve_remaining'
+          ? item.requestedQuantity
+          : Math.max(
+              minAllowed,
+              Math.min(
+                item.requestedQuantity,
+                Math.round(Number(itemApprovedQty[item.itemId] ?? item.requestedQuantity))
+              )
+            );
+      const perItemReason =
+        itemPartialReason[item.itemId]?.trim() || trimmedNote || item.decisionReason || undefined;
       return {
         itemId: item.itemId,
         approvedQuantity: appr,
@@ -302,7 +435,7 @@ export default function UnitOfficerResourceCentreScreen() {
         alternativeInventoryId: itemAltInvId[item.itemId]
           ? (itemAltInvId[item.itemId] as Id<'resourceInventory'>)
           : undefined,
-        decisionReason: trimmedNote || undefined,
+        decisionReason: perItemReason,
       };
     });
 
@@ -311,33 +444,50 @@ export default function UnitOfficerResourceCentreScreen() {
       if (!hasReducedQty) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
         setReviewValidationError(
-          'Reduce Approve Qty below Requested on at least one item to apply a Partial Approval, or tap Approve All.'
+          'Use "Apply Partial Qty" on at least one item below Requested to authorize a Partial Approval, or tap Approve All.'
         );
         return;
       }
-      if (trimmedNote.length < 5) {
+      const missingReason = itemDecisions.some(
+        (d: any) => d.awaitingQuantity > 0 && (!d.decisionReason || d.decisionReason.length < 5)
+      );
+      if (missingReason) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
         setReviewValidationError(
-          'Enter a brief reason (min 5 characters) explaining the partial quantity reduction.'
+          'Each partially approved item requires a reason (min 5 characters).'
         );
         return;
       }
     }
 
     setReviewValidationError(null);
+    setActionBanner(null);
     setIsMutating(true);
     try {
-      await reviewRequest({
+      const res: any = await reviewRequest({
         userId,
         requestId: selectedReq._id,
         decision,
         itemDecisions,
-        notes: trimmedNote || undefined,
-        reason: trimmedNote || undefined,
+        notes: trimmedNote || itemDecisions.find((d: any) => d.decisionReason)?.decisionReason || undefined,
+        reason: trimmedNote || itemDecisions.find((d: any) => d.decisionReason)?.decisionReason || undefined,
+        expectedVersion: selectedReq.version ?? 1,
       });
+      if (res?.noOp) {
+        setActionBanner({ type: 'info', message: res.message || 'No changes applied.' });
+        return;
+      }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setDecisionNote('');
+      setDraftedPartialItems({});
       setAltPickerItemId(null);
+      setActionBanner({
+        type: 'success',
+        message:
+          decision === 'approve_remaining'
+            ? 'Remaining quantities approved and unlocked for reservation.'
+            : `Review confirmed (${getResourceRequestStatusLabel(res?.status)}).`,
+      });
     } catch (err: any) {
       const msg = err?.data || err?.message || 'Unable to submit review decision.';
       setReviewValidationError(String(msg));
@@ -350,16 +500,30 @@ export default function UnitOfficerResourceCentreScreen() {
   const handleReserve = async () => {
     if (!userId || !selectedReq || isMutating) return;
     setIsMutating(true);
+    setActionBanner(null);
     try {
-      await reserveResources({
+      const res: any = await reserveResources({
         userId,
         requestId: selectedReq._id,
         collectionLocation: collectionLocation.trim() || undefined,
+        expectedVersion: selectedReq.version ?? 1,
         idempotencyKey: `res_${selectedReq._id}_${Date.now()}`,
       });
+      if (res?.noOp) {
+        setActionBanner({
+          type: 'info',
+          message: res.message || 'All approved resources have already been reserved.',
+        });
+        return;
+      }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setActionBanner({
+        type: 'success',
+        message: `Reserved ${res?.reservedTotal ?? 0} unit(s) cleanly.`,
+      });
     } catch (err: any) {
-      Alert.alert('Reservation Error', err?.message || 'Unable to reserve resources.');
+      const msg = String(err?.data || err?.message || 'Unable to reserve resources.');
+      setActionBanner({ type: 'error', message: msg });
     } finally {
       setIsMutating(false);
     }
@@ -368,54 +532,200 @@ export default function UnitOfficerResourceCentreScreen() {
   const handleIssue = async () => {
     if (!userId || !selectedReq || isMutating) return;
     if (collectionLocation.trim().length < 2) {
-      Alert.alert('Collection Location Required', 'Enter the municipal collection depot/location.');
+      setActionBanner({
+        type: 'error',
+        message: 'Enter the municipal collection depot or yard before issuing resources.',
+      });
       return;
     }
     setIsMutating(true);
+    setActionBanner(null);
     try {
-      await issueResources({
+      const res: any = await issueResources({
         userId,
         requestId: selectedReq._id,
         collectionLocation: collectionLocation.trim(),
         notes: decisionNote.trim() || undefined,
+        expectedVersion: selectedReq.version ?? 1,
         idempotencyKey: `iss_${selectedReq._id}_${Date.now()}`,
       });
+      if (res?.noOp) {
+        setActionBanner({
+          type: 'info',
+          message: res.message || 'No resources are currently ready for issuance.',
+        });
+        return;
+      }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setActionBanner({
+        type: 'success',
+        message: `Issued ${res?.issuedTotal ?? 0} unit(s) at ${collectionLocation.trim()}.`,
+      });
     } catch (err: any) {
-      Alert.alert('Issuance Error', err?.message || 'Unable to issue resources.');
+      const msg = String(err?.data || err?.message || 'Unable to issue resources.');
+      setActionBanner({ type: 'error', message: msg });
     } finally {
       setIsMutating(false);
     }
   };
 
-  const handleEscalateShortageItem = async (req: any, item: any) => {
-    if (!userId || isMutating) return;
-    const reason =
-      escalateReason.trim() ||
-      `Insufficient stock of ${item.resourceName} (need ${item.requestedQuantity}, avail ${item.liveAvailableQuantity ?? 0}).`;
+  const getOutstandingShortageForItem = (item: any) => {
+    const q = computeLineItemQuantities(item);
+    const liveAvail = typeof item.liveAvailableQuantity === 'number' ? item.liveAvailableQuantity : 0;
+    if (q.remainingUnapprovedQuantity > 0) {
+      return {
+        isShortage: true,
+        shortfall: q.remainingUnapprovedQuantity,
+        available: liveAvail,
+      };
+    }
+    if (q.sourceType === 'custom_awaiting_sourcing' && !q.isSupplyConfirmed) {
+      return {
+        isShortage: true,
+        shortfall: q.requestedQuantity,
+        available: 0,
+      };
+    }
+    if (
+      item.liveAvailableQuantity !== null &&
+      liveAvail < q.unreservedApprovedQuantity + q.remainingUnapprovedQuantity
+    ) {
+      return {
+        isShortage: true,
+        shortfall: Math.max(1, q.requestedQuantity - q.issuedQuantity - liveAvail),
+        available: liveAvail,
+      };
+    }
+    if (item.liveAvailableQuantity !== null && liveAvail < q.requestedQuantity && q.approvedQuantity === 0) {
+      return {
+        isShortage: true,
+        shortfall: Math.max(1, q.requestedQuantity - liveAvail),
+        available: liveAvail,
+      };
+    }
+    return { isShortage: false, shortfall: 0, available: liveAvail };
+  };
+
+  const openEscalateModalForReq = (req: any, focusItem?: any) => {
+    Haptics.selectionAsync().catch(() => {});
+    const sel: Record<string, boolean> = {};
+    const qtyMap: Record<string, string> = {};
+    for (const it of req.items ?? []) {
+      const info = getOutstandingShortageForItem(it);
+      if (info.isShortage) {
+        const selectIt = focusItem ? it.itemId === focusItem.itemId : true;
+        sel[it.itemId] = selectIt;
+        qtyMap[it.itemId] = String(info.shortfall);
+      }
+    }
+    setEscSelectedItems(sel);
+    setEscItemQtyMap(qtyMap);
+    setEscImpact(req.issueSlaBreached ? 'SLA already breached — urgent replenishment needed' : '');
+    setEscExplanation('');
+    setShowEscalationModal(true);
+  };
+
+  const handleSubmitShortageEscalation = async () => {
+    if (!userId || !selectedReq || isMutating) return;
+    const chosenItems = (selectedReq.items ?? [])
+      .filter((it: any) => escSelectedItems[it.itemId])
+      .map((it: any) => {
+        const q = computeLineItemQuantities(it);
+        const shortfall = Math.max(
+          0,
+          Math.round(Number(escItemQtyMap[it.itemId] ?? getOutstandingShortageForItem(it).shortfall))
+        );
+        return {
+          itemId: it.itemId,
+          inventoryId: it.inventoryId,
+          resourceName: it.resourceName,
+          resourceType: it.resourceType,
+          resourceCategory: it.resourceCategory,
+          unit: it.unit,
+          requestedQuantity: q.requestedQuantity,
+          approvedQuantity: q.approvedQuantity,
+          availableQuantity: typeof it.liveAvailableQuantity === 'number' ? it.liveAvailableQuantity : 0,
+          shortfallQuantity: shortfall,
+        };
+      })
+      .filter((it: any) => it.shortfallQuantity > 0);
+
+    if (chosenItems.length === 0) {
+      Alert.alert('Select Outstanding Item', 'Select at least one resource with a positive shortfall quantity.');
+      return;
+    }
+    if (escExplanation.trim().length < 5) {
+      Alert.alert('Explanation Required', 'Provide a clear shortage justification (min 5 characters).');
+      return;
+    }
+
     setIsMutating(true);
     try {
-      await escalateShortage({
+      const primary = chosenItems[0];
+      const res: any = await escalateShortage({
         userId,
-        requestId: req._id,
-        inventoryId: item.inventoryId,
-        resourceName: item.resourceName,
-        resourceType: item.resourceType,
-        unit: item.unit,
-        requiredQuantity: item.requestedQuantity,
-        availableQuantity: item.liveAvailableQuantity ?? 0,
-        affectedIssueIds: [req.issueId],
-        priority: req.urgency === 'urgent' || req.issuePriority === 'critical' ? 'critical' : 'high',
-        shortageExplanation: reason,
-        slaImpactSummary: req.issueSlaBreached ? 'SLA already breached' : undefined,
+        requestId: selectedReq._id,
+        inventoryId: primary.inventoryId,
+        resourceName: primary.resourceName,
+        resourceType: primary.resourceType,
+        unit: primary.unit,
+        requiredQuantity: primary.requestedQuantity,
+        availableQuantity: primary.availableQuantity,
+        shortfallQuantity: primary.shortfallQuantity,
+        items: chosenItems,
+        affectedIssueIds: [selectedReq.issueId],
+        priority:
+          selectedReq.urgency === 'urgent' || selectedReq.issuePriority === 'critical'
+            ? 'critical'
+            : 'high',
+        operationalImpact: escImpact.trim() || undefined,
+        slaImpactSummary:
+          escImpact.trim() || (selectedReq.issueSlaBreached ? 'SLA already breached' : undefined),
+        requiredByDate: selectedReq.requiredByDate,
+        shortageExplanation: escExplanation.trim(),
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      Alert.alert(
-        'Escalated to City Admin',
-        `${item.resourceName} shortage escalated for stock replenishment.`
-      );
+      setShowEscalationModal(false);
+      setActionBanner({
+        type: 'success',
+        message: `Shortage #${res?.escalationCode} escalated to City Admin.`,
+      });
     } catch (err: any) {
-      Alert.alert('Escalation Error', err?.message || 'Unable to escalate shortage.');
+      Alert.alert('Escalation Error', err?.data || err?.message || 'Unable to escalate shortage.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleConfirmExternalSourcing = async () => {
+    if (!userId || !selectedReq || !sourcingItem || isMutating) return;
+    if (sourcingSourceName.trim().length < 2) {
+      Alert.alert('Source Required', 'Enter vendor, workshop, or external hire source name.');
+      return;
+    }
+    if (sourcingNotes.trim().length < 5) {
+      Alert.alert('Notes Required', 'Enter sourcing confirmation operational notes (min 5 chars).');
+      return;
+    }
+    setIsMutating(true);
+    try {
+      await confirmItemSourcing({
+        userId,
+        requestId: selectedReq._id,
+        itemId: sourcingItem.itemId,
+        sourcingAction: 'confirm_external',
+        confirmedQuantity: Math.max(1, Math.round(Number(sourcingQty) || sourcingItem.requestedQuantity)),
+        externalVendorOrSource: sourcingSourceName.trim(),
+        notes: sourcingNotes.trim(),
+      });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setSourcingItem(null);
+      setActionBanner({
+        type: 'success',
+        message: `External availability confirmed for ${sourcingItem.resourceName}.`,
+      });
+    } catch (err: any) {
+      Alert.alert('Sourcing Error', err?.data || err?.message || 'Unable to confirm sourcing.');
     } finally {
       setIsMutating(false);
     }
@@ -1287,50 +1597,208 @@ export default function UnitOfficerResourceCentreScreen() {
                   </View>
                 )}
 
-                <TouchableOpacity
-                  onPress={() => {
-                    const issueId = String(selectedReq.issueId);
-                    setSelectedReqId(null);
-                    navigation.navigate('IssueDetail', { issueId });
-                  }}
-                  style={{
-                    alignSelf: 'flex-start',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    paddingHorizontal: 12,
-                    paddingVertical: 7.5,
-                    borderRadius: 11,
-                    backgroundColor: spatial.accentCyanSoftBg,
-                    borderWidth: 1,
-                    borderColor: isDark ? 'rgba(34,211,238,0.28)' : 'rgba(8,145,178,0.2)',
-                  }}>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.accentCyan }}>
-                    Inspect Associated Issue
-                  </Text>
-                  <ExternalLink size={13} color={spatial.accentCyan} />
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      const issueId = String(selectedReq.issueId);
+                      setSelectedReqId(null);
+                      navigation.navigate('IssueDetail', { issueId });
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 7.5,
+                      borderRadius: 11,
+                      backgroundColor: spatial.accentCyanSoftBg,
+                      borderWidth: 1,
+                      borderColor: isDark ? 'rgba(34,211,238,0.28)' : 'rgba(8,145,178,0.2)',
+                    }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.accentCyan }}>
+                      Inspect Associated Issue
+                    </Text>
+                    <ExternalLink size={13} color={spatial.accentCyan} />
+                  </TouchableOpacity>
+
+                  {(selectedReq.items ?? []).some((it: any) => getOutstandingShortageForItem(it).isShortage) && (
+                    <TouchableOpacity
+                      onPress={() => openEscalateModalForReq(selectedReq)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingHorizontal: 12,
+                        paddingVertical: 7.5,
+                        borderRadius: 11,
+                        backgroundColor: spatial.warningSoftBg,
+                        borderWidth: 1,
+                        borderColor: isDark ? 'rgba(251,191,36,0.34)' : 'rgba(217,119,6,0.25)',
+                      }}>
+                      <AlertTriangle size={13} color={spatial.warning} />
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.warning }}>
+                        Escalate Shortage
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {actionBanner && (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: 10.5,
+                      borderRadius: 12,
+                      backgroundColor:
+                        actionBanner.type === 'success'
+                          ? spatial.accentSoftBg
+                          : actionBanner.type === 'error'
+                            ? spatial.dangerSoftBg
+                            : spatial.accentCyanSoftBg,
+                      borderWidth: 1,
+                      borderColor:
+                        actionBanner.type === 'success'
+                          ? spatial.borderAccent
+                          : actionBanner.type === 'error'
+                            ? isDark ? 'rgba(248,113,113,0.4)' : '#FECACA'
+                            : isDark ? 'rgba(34,211,238,0.34)' : 'rgba(8,145,178,0.25)',
+                    }}>
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 11.5,
+                        fontWeight: '800',
+                        color:
+                          actionBanner.type === 'success'
+                            ? spatial.accentBright
+                            : actionBanner.type === 'error'
+                              ? spatial.danger
+                              : spatial.accentCyan,
+                      }}>
+                      {actionBanner.message}
+                    </Text>
+                    <TouchableOpacity onPress={() => setActionBanner(null)}>
+                      <X size={14} color={spatial.textMuted} />
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {Array.isArray(selectedReq.escalations) && selectedReq.escalations.length > 0 && (
+                  <View style={{ gap: 6, marginTop: 2 }}>
+                    {selectedReq.escalations.map((esc: any) => {
+                      const escTone = getEscalationStatusTone(esc.normalizedStatus ?? esc.status, isDark);
+                      const isAltProp = normalizeShortageEscalationStatus(esc.status) === 'alternative_proposed';
+                      return (
+                        <View
+                          key={String(esc._id)}
+                          style={{
+                            padding: 10.5,
+                            borderRadius: 12,
+                            backgroundColor: spatial.surfaceMuted,
+                            borderWidth: 1,
+                            borderColor: escTone.border,
+                            gap: 6,
+                          }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <Text style={{ fontSize: 11.5, fontWeight: '900', color: spatial.textPrimary, flex: 1 }}>
+                              Escalation #{esc.escalationCode} · {esc.addressedQuantity ?? 0}/{esc.shortfallQuantity} {getUnitLabel(esc.unit)} addressed
+                            </Text>
+                            <FuturisticBeaconBadge
+                              label={esc.statusLabel ?? getShortageEscalationStatusLabel(esc.status)}
+                              tone={escTone}
+                            />
+                          </View>
+                          {esc.alternativeResourceName && isAltProp && (
+                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: spatial.accentCyan }}>
+                              City Admin Proposed Substitute: {esc.alternativeResourceName}
+                            </Text>
+                          )}
+                          <View style={{ flexDirection: 'row', gap: 7, flexWrap: 'wrap' }}>
+                            <TouchableOpacity
+                              onPress={() => {
+                                setEscAltNotes('');
+                                setViewingEscalation(esc);
+                              }}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 6,
+                                borderRadius: 9,
+                                backgroundColor: spatial.accentCyanSoftBg,
+                              }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
+                                View Escalation
+                              </Text>
+                            </TouchableOpacity>
+                            {isAltProp && (
+                              <TouchableOpacity
+                                disabled={isMutating}
+                                onPress={() => {
+                                  if (!userId) return;
+                                  setIsMutating(true);
+                                  void respondEscalationAlt({
+                                    userId,
+                                    escalationId: esc._id,
+                                    decision: 'accept',
+                                    notes: 'Accepted proposed alternative via Resource Command',
+                                  })
+                                    .then(() => {
+                                      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                                      setActionBanner({
+                                        type: 'success',
+                                        message: `Accepted alternative "${esc.alternativeResourceName}". Ready to approve & reserve.`,
+                                      });
+                                    })
+                                    .catch((e) => setActionBanner({ type: 'error', message: String(e?.message || e) }))
+                                    .finally(() => setIsMutating(false));
+                                }}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 6,
+                                  borderRadius: 9,
+                                  backgroundColor: spatial.accentSoftBg,
+                                }}>
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentBright }}>
+                                  Accept Alternative
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
               </SpatialGlassCard>
 
-              {/* Line Items with Steppers & Alternative Selector */}
+              {/* Line Items with Steppers, Partial Drafts, Sourcing & Escalation Controls */}
               {(selectedReq.items ?? []).map((item: any) => {
                 const visual = getResourceTypeVisual(item.resourceType, isDark);
                 const TypeIcon = visual.Icon;
-                const unconfirmedReturnCap = Math.max(
-                  0,
-                  (item.issuedQuantity ?? 0) -
-                    (item.consumedQuantity ?? 0) -
-                    (item.returnedQuantity ?? 0) -
-                    (item.damagedQuantity ?? 0)
+                const q = computeLineItemQuantities(item);
+                const unconfirmedReturnCap = q.outstandingUnreconciledIssuedQuantity;
+                const shortageInfo = getOutstandingShortageForItem(item);
+                const stockShortfall = shortageInfo.isShortage;
+                const isCustomAwaiting = q.sourceType === 'custom_awaiting_sourcing' && !q.isSupplyConfirmed;
+                const hasPendingPartialDraft = Boolean(draftedPartialItems[item.itemId]);
+                const draftTarget = Math.max(
+                  q.issuedQuantity + q.reservedQuantity,
+                  Math.min(
+                    q.requestedQuantity,
+                    Math.round(Number(itemApprovedQty[item.itemId] ?? q.approvedQuantity))
+                  )
                 );
-                const stockShortfall =
-                  item.liveAvailableQuantity !== null &&
-                  item.liveAvailableQuantity < item.requestedQuantity;
-                const isReviewable = [
-                  'pending_approval',
-                  'partially_approved',
-                  'awaiting_availability',
-                ].includes(selectedReq.status);
+                const hasActiveEscForItem = (selectedReq.escalations ?? []).some(
+                  (e: any) =>
+                    isActiveShortageEscalationStatus(e.status) &&
+                    ((e.inventoryId && item.inventoryId && String(e.inventoryId) === String(item.inventoryId)) ||
+                      String(e.resourceName ?? '').toLowerCase().includes(item.resourceName.toLowerCase()))
+                );
+                const isReviewable =
+                  ['pending_approval', 'partially_approved', 'awaiting_availability'].includes(
+                    selectedReq.status
+                  ) || q.remainingUnapprovedQuantity > 0;
                 const altOpen = altPickerItemId === item.itemId;
                 const selectedAltInv = itemAltInvId[item.itemId]
                   ? (cityInventory ?? []).find(
@@ -1342,7 +1810,7 @@ export default function UnitOfficerResourceCentreScreen() {
                   <SpatialGlassCard
                     key={item.itemId}
                     isDark={isDark}
-                    accentOverride={stockShortfall ? spatial.warning : undefined}
+                    accentOverride={isCustomAwaiting ? '#A78BFA' : stockShortfall ? spatial.warning : undefined}
                     innerStyle={{ padding: 15, gap: 11 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                       <View
@@ -1363,9 +1831,17 @@ export default function UnitOfficerResourceCentreScreen() {
                           {item.resourceName}
                         </Text>
                         <Text style={{ fontSize: 11, color: spatial.textMuted }}>
-                          {getResourceTypeLabel(item.resourceType)}
+                          {getResourceTypeLabel(item.resourceType)} · {getResourceSourceTypeLabel(q.sourceType)}
                           {item.checklistItemTitle ? ` · Task: ${item.checklistItemTitle}` : ''}
                         </Text>
+                        {item.originalRequestedResourceName &&
+                          item.alternativeResourceName &&
+                          item.originalRequestedResourceName !== item.alternativeResourceName && (
+                            <Text style={{ fontSize: 10.5, fontWeight: '700', color: spatial.accentCyan }}>
+                              Substitute for &ldquo;{item.originalRequestedResourceName}&rdquo; →{' '}
+                              {item.alternativeResourceName}
+                            </Text>
+                          )}
                       </View>
                       <View
                         style={{
@@ -1386,27 +1862,36 @@ export default function UnitOfficerResourceCentreScreen() {
                       </View>
                     </View>
 
+                    <ResourceFulfilmentProgressBar
+                      requested={q.requestedQuantity}
+                      approved={q.approvedQuantity}
+                      issued={q.issuedQuantity}
+                      isDark={isDark}
+                    />
+
                     {/* 4-Pill Telemetry Strip */}
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                       {[
                         {
-                          label: 'Depot Avail',
+                          label: q.sourceType === 'externally_sourced' ? 'Ext Avail' : 'Depot Avail',
                           val:
-                            item.liveAvailableQuantity !== null
-                              ? `${item.liveAvailableQuantity}`
-                              : 'Custom',
+                            q.sourceType === 'externally_sourced'
+                              ? `${q.confirmedExternalQuantity}`
+                              : item.liveAvailableQuantity !== null
+                                ? `${item.liveAvailableQuantity}`
+                                : 'Awaiting',
                           color:
-                            item.liveAvailableQuantity === null
+                            isCustomAwaiting
                               ? '#A78BFA'
                               : stockShortfall
                                 ? spatial.warning
                                 : spatial.accentBright,
                         },
-                        { label: 'Approved', val: `${item.approvedQuantity}`, color: spatial.textPrimary },
-                        { label: 'Reserved', val: `${item.reservedQuantity}`, color: '#8B5CF6' },
+                        { label: 'Approved', val: `${q.approvedQuantity}`, color: spatial.textPrimary },
+                        { label: 'Reserved', val: `${q.reservedQuantity}`, color: '#8B5CF6' },
                         {
                           label: 'Issued',
-                          val: `${item.issuedQuantity}${item.returnedQuantity ? ` (${item.returnedQuantity} ret)` : ''}`,
+                          val: `${q.issuedQuantity}${q.remainingUnapprovedQuantity > 0 ? ` (-${q.remainingUnapprovedQuantity})` : ''}`,
                           color: spatial.accentCyan,
                         },
                       ].map((cell) => (
@@ -1439,6 +1924,56 @@ export default function UnitOfficerResourceCentreScreen() {
                       ))}
                     </View>
 
+                    {hasPendingPartialDraft && (
+                      <View
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 10,
+                          backgroundColor: spatial.accentCyanSoftBg,
+                          borderWidth: 1,
+                          borderColor: isDark ? 'rgba(34,211,238,0.34)' : 'rgba(8,145,178,0.22)',
+                        }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
+                          Draft Pending Confirmation: {draftTarget}/{q.requestedQuantity} approved (
+                          {Math.max(0, q.requestedQuantity - draftTarget)} remaining)
+                          {itemPartialReason[item.itemId] ? ` · ${itemPartialReason[item.itemId]}` : ''}
+                        </Text>
+                      </View>
+                    )}
+
+                    {isCustomAwaiting && (
+                      <View
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7.5,
+                          borderRadius: 10,
+                          backgroundColor: isDark ? 'rgba(139,92,246,0.16)' : '#F5F3FF',
+                          borderWidth: 1,
+                          borderColor: isDark ? 'rgba(167,139,250,0.34)' : '#DDD6FE',
+                        }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#C4B5FD' : '#6D28D9' }}>
+                          This custom resource is awaiting sourcing confirmation. Link city stock or confirm external supply before reserving.
+                        </Text>
+                      </View>
+                    )}
+
+                    {q.sourceType === 'externally_sourced' && item.externalVendorOrSource && (
+                      <View
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 10,
+                          backgroundColor: spatial.accentSoftBg,
+                          borderWidth: 1,
+                          borderColor: spatial.borderAccent,
+                        }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.accentBright }}>
+                          External Supply Confirmed: {q.confirmedExternalQuantity} {getUnitLabel(item.unit)} via {item.externalVendorOrSource}
+                        </Text>
+                      </View>
+                    )}
+
                     {selectedAltInv && (
                       <View
                         style={{
@@ -1470,11 +2005,11 @@ export default function UnitOfficerResourceCentreScreen() {
                       <View style={{ gap: 9 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                           <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.textSecondary }}>
-                            Approve Qty:
+                            Draft Approve Qty:
                           </Text>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                             <TouchableOpacity
-                              onPress={() => adjustItemApprovedQty(item.itemId, -1)}
+                              onPress={() => adjustItemApprovedQty(item, -1)}
                               style={{
                                 width: 34,
                                 height: 34,
@@ -1489,9 +2024,10 @@ export default function UnitOfficerResourceCentreScreen() {
                             </TouchableOpacity>
                             <TextInput
                               value={itemApprovedQty[item.itemId] ?? ''}
-                              onChangeText={(v) =>
-                                setItemApprovedQty((prev) => ({ ...prev, [item.itemId]: v }))
-                              }
+                              onChangeText={(v) => {
+                                setItemApprovedQty((prev) => ({ ...prev, [item.itemId]: v }));
+                                setDraftedPartialItems((prev) => ({ ...prev, [item.itemId]: true }));
+                              }}
                               keyboardType="number-pad"
                               style={{
                                 width: 58,
@@ -1504,7 +2040,7 @@ export default function UnitOfficerResourceCentreScreen() {
                               }}
                             />
                             <TouchableOpacity
-                              onPress={() => adjustItemApprovedQty(item.itemId, 1)}
+                              onPress={() => adjustItemApprovedQty(item, 1)}
                               style={{
                                 width: 34,
                                 height: 34,
@@ -1517,27 +2053,18 @@ export default function UnitOfficerResourceCentreScreen() {
                               }}>
                               <Plus size={14} color={spatial.textPrimary} />
                             </TouchableOpacity>
-                            {typeof item.liveAvailableQuantity === 'number' && (
-                              <TouchableOpacity
-                                onPress={() =>
-                                  setItemApprovedQty((prev) => ({
-                                    ...prev,
-                                    [item.itemId]: String(
-                                      Math.min(item.requestedQuantity, item.liveAvailableQuantity)
-                                    ),
-                                  }))
-                                }
-                                style={{
-                                  paddingHorizontal: 10,
-                                  paddingVertical: 8,
-                                  borderRadius: 10,
-                                  backgroundColor: spatial.accentSoftBg,
-                                }}>
-                                <Text style={{ fontSize: 10.5, fontWeight: '800', color: spatial.accentBright }}>
-                                  Max Avail
-                                </Text>
-                              </TouchableOpacity>
-                            )}
+                            <TouchableOpacity
+                              onPress={() => openPartialQuantityModal(item)}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 8,
+                                borderRadius: 10,
+                                backgroundColor: spatial.accentSoftBg,
+                              }}>
+                              <Text style={{ fontSize: 10.5, fontWeight: '900', color: spatial.accentBright }}>
+                                Apply Partial Qty
+                              </Text>
+                            </TouchableOpacity>
                           </View>
                         </View>
 
@@ -1563,9 +2090,33 @@ export default function UnitOfficerResourceCentreScreen() {
                             </Text>
                           </TouchableOpacity>
 
-                          {stockShortfall && (
+                          {!item.inventoryId && !item.alternativeInventoryId && (
                             <TouchableOpacity
-                              onPress={() => void handleEscalateShortageItem(selectedReq, item)}
+                              onPress={() => {
+                                setSourcingItem(item);
+                                setSourcingSourceName(item.externalVendorOrSource || '');
+                                setSourcingQty(String(item.confirmedExternalQuantity || item.requestedQuantity));
+                                setSourcingNotes(item.externalSourcingNotes || '');
+                              }}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                paddingHorizontal: 10,
+                                paddingVertical: 7,
+                                borderRadius: 10,
+                                backgroundColor: isDark ? 'rgba(139,92,246,0.2)' : '#EDE9FE',
+                              }}>
+                              <CheckCircle2 size={12} color={isDark ? '#C4B5FD' : '#6D28D9'} />
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: isDark ? '#C4B5FD' : '#6D28D9' }}>
+                                Confirm External Sourcing
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+
+                          {stockShortfall && !hasActiveEscForItem && (
+                            <TouchableOpacity
+                              onPress={() => openEscalateModalForReq(selectedReq, item)}
                               style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
@@ -1677,16 +2228,20 @@ export default function UnitOfficerResourceCentreScreen() {
 
               {/* Action Command Deck */}
               {!['rejected', 'cancelled', 'completed'].includes(selectedReq.status) && (() => {
-                const isReviewStage = [
-                  'pending_approval',
-                  'partially_approved',
-                  'awaiting_availability',
-                ].includes(selectedReq.status);
+                const hasRemainingUnapproved = (selectedReq.items ?? []).some(
+                  (it: any) => computeLineItemQuantities(it).remainingUnapprovedQuantity > 0
+                );
+                const isReviewStage =
+                  ['pending_approval', 'partially_approved', 'awaiting_availability'].includes(
+                    selectedReq.status
+                  ) || hasRemainingUnapproved;
                 const isFulfillStage = [
                   'approved',
                   'partially_approved',
                   'awaiting_availability',
                   'partially_issued',
+                  'received',
+                  'in_use',
                 ].includes(selectedReq.status);
                 const hasPartialEdit = (selectedReq.items ?? []).some((it: any) => {
                   const appr = Math.max(
@@ -1695,6 +2250,9 @@ export default function UnitOfficerResourceCentreScreen() {
                   );
                   return appr < (it.requestedQuantity ?? 0);
                 });
+                const anyPreviouslyApproved = (selectedReq.items ?? []).some(
+                  (it: any) => (it.approvedQuantity ?? 0) > 0
+                );
                 const noteLen = decisionNote.trim().length;
 
                 return (
@@ -1771,7 +2329,13 @@ export default function UnitOfficerResourceCentreScreen() {
                         <View style={{ flexDirection: 'row', gap: 8 }}>
                           <TouchableOpacity
                             disabled={isMutating}
-                            onPress={() => void handleReviewAction('approve_all')}
+                            onPress={() =>
+                              void handleReviewAction(
+                                anyPreviouslyApproved && hasRemainingUnapproved
+                                  ? 'approve_remaining'
+                                  : 'approve_all'
+                              )
+                            }
                             style={{ flex: 1, borderRadius: 13, overflow: 'hidden' }}>
                             <LinearGradient
                               colors={['#0D9488', '#10B981']}
@@ -1785,8 +2349,10 @@ export default function UnitOfficerResourceCentreScreen() {
                                 gap: 5,
                               }}>
                               <CheckCircle2 size={14} color="#FFFFFF" />
-                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                                Approve All
+                              <Text style={{ fontSize: 12, fontWeight: '900', color: '#FFFFFF' }}>
+                                {anyPreviouslyApproved && hasRemainingUnapproved
+                                  ? 'Approve Remaining'
+                                  : 'Approve All'}
                               </Text>
                             </LinearGradient>
                           </TouchableOpacity>
@@ -1808,8 +2374,8 @@ export default function UnitOfficerResourceCentreScreen() {
                               start={{ x: 0, y: 0 }}
                               end={{ x: 1, y: 0 }}
                               style={{ paddingVertical: 12, alignItems: 'center' }}>
-                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                                {anyAltChosen ? 'Approve Link/Alt' : 'Partial Approve'}
+                              <Text style={{ fontSize: 12, fontWeight: '900', color: '#FFFFFF' }}>
+                                {anyAltChosen ? 'Confirm Link/Alt' : 'Confirm Partial Approval'}
                               </Text>
                             </LinearGradient>
                           </TouchableOpacity>
@@ -2211,6 +2777,606 @@ export default function UnitOfficerResourceCentreScreen() {
                   </TouchableOpacity>
                 </View>
               </SpatialGlassCard>
+            </View>
+          </Modal>
+
+          {/* Apply Partial Quantity Spatial Draft Sheet */}
+          <Modal
+            visible={Boolean(partialModalItem)}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setPartialModalItem(null)}>
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: spatial.backdropScrim,
+                justifyContent: 'center',
+                padding: 18,
+              }}>
+              {Platform.OS === 'ios' && (
+                <BlurView
+                  intensity={25}
+                  tint={isDark ? 'dark' : 'light'}
+                  style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                />
+              )}
+              {partialModalItem && (() => {
+                const pq = computeLineItemQuantities(partialModalItem);
+                const minAllowed = Math.max(0, pq.issuedQuantity + pq.reservedQuantity);
+                const liveAvail =
+                  typeof partialModalItem.liveAvailableQuantity === 'number'
+                    ? partialModalItem.liveAvailableQuantity
+                    : null;
+                const maxAvailTarget = Math.max(
+                  minAllowed,
+                  Math.min(pq.requestedQuantity, getMaxApprovableLimitForItem(partialModalItem))
+                );
+                const parsedDraft = Math.max(
+                  minAllowed,
+                  Math.min(pq.requestedQuantity, Math.round(Number(partialQtyInput) || 0))
+                );
+                const deltaNew = Math.max(0, parsedDraft - pq.approvedQuantity);
+                const remUnapproved = Math.max(0, pq.requestedQuantity - parsedDraft);
+                const outstandingFulfil = Math.max(0, pq.requestedQuantity - pq.issuedQuantity);
+
+                return (
+                  <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 18, gap: 12 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '900', color: spatial.accentCyan, letterSpacing: 0.8 }}>
+                          REVIEW DRAFT · PARTIAL QUANTITY
+                        </Text>
+                        <Text style={{ fontSize: 16, fontWeight: '900', color: spatial.textPrimary }} numberOfLines={1}>
+                          {partialModalItem.resourceName}
+                        </Text>
+                      </View>
+                      <TouchableOpacity onPress={() => setPartialModalItem(null)}>
+                        <X size={18} color={spatial.textMuted} />
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* Full 8-Metric Operational Breakdown */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {[
+                        { label: 'Requested', val: pq.requestedQuantity },
+                        { label: 'Avail Stock', val: liveAvail !== null ? liveAvail : pq.confirmedExternalQuantity },
+                        { label: 'Prev Appr', val: pq.approvedQuantity },
+                        { label: 'New (+Δ)', val: deltaNew },
+                        { label: 'Reserved', val: pq.reservedQuantity },
+                        { label: 'Issued', val: pq.issuedQuantity },
+                        { label: 'Unapproved', val: remUnapproved },
+                        { label: 'Outstanding', val: outstandingFulfil },
+                      ].map((m) => (
+                        <View
+                          key={m.label}
+                          style={{
+                            width: '23%',
+                            paddingVertical: 7,
+                            paddingHorizontal: 4,
+                            borderRadius: 10,
+                            backgroundColor: spatial.surfaceMuted,
+                            borderWidth: 1,
+                            borderColor: spatial.borderHairline,
+                            alignItems: 'center',
+                          }}>
+                          <Text style={{ fontSize: 13, fontWeight: '900', color: spatial.textPrimary, fontVariant: ['tabular-nums'] }}>
+                            {m.val}
+                          </Text>
+                          <Text style={{ fontSize: 9, fontWeight: '700', color: spatial.textMuted }} numberOfLines={1}>
+                            {m.label}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <TouchableOpacity
+                          onPress={() =>
+                            setPartialQtyInput(String(Math.max(minAllowed, parsedDraft - 1)))
+                          }
+                          style={{
+                            width: 38,
+                            height: 38,
+                            borderRadius: 11,
+                            backgroundColor: spatial.surfaceMuted,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}>
+                          <Minus size={15} color={spatial.textPrimary} />
+                        </TouchableOpacity>
+                        <TextInput
+                          value={partialQtyInput}
+                          onChangeText={(t) => {
+                            setPartialQtyInput(t);
+                            setPartialModalError(null);
+                          }}
+                          keyboardType="number-pad"
+                          style={{
+                            width: 68,
+                            paddingVertical: 8,
+                            borderRadius: 11,
+                            backgroundColor: spatial.surfaceMuted,
+                            color: spatial.textPrimary,
+                            textAlign: 'center',
+                            fontSize: 15,
+                            fontWeight: '900',
+                          }}
+                        />
+                        <TouchableOpacity
+                          onPress={() =>
+                            setPartialQtyInput(String(Math.min(pq.requestedQuantity, parsedDraft + 1)))
+                          }
+                          style={{
+                            width: 38,
+                            height: 38,
+                            borderRadius: 11,
+                            backgroundColor: spatial.surfaceMuted,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}>
+                          <Plus size={15} color={spatial.textPrimary} />
+                        </TouchableOpacity>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => setPartialQtyInput(String(maxAvailTarget))}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 9,
+                          borderRadius: 11,
+                          backgroundColor: spatial.accentSoftBg,
+                        }}>
+                        <Text style={{ fontSize: 11, fontWeight: '900', color: spatial.accentBright }}>
+                          Apply Max Available ({maxAvailTarget})
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <View style={{ gap: 6 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textMuted }}>
+                        Reason for Partial Approval:
+                      </Text>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                        {PARTIAL_APPROVAL_REASONS.map((preset) => (
+                          <TouchableOpacity
+                            key={preset}
+                            onPress={() => setPartialReasonPreset(preset)}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 9,
+                              backgroundColor: partialReasonPreset === preset ? '#0891B2' : spatial.surfaceMuted,
+                            }}>
+                            <Text
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: '800',
+                                color: partialReasonPreset === preset ? '#FFFFFF' : spatial.textSecondary,
+                              }}>
+                              {preset}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
+                      <TextInput
+                        value={partialCustomReason}
+                        onChangeText={(t) => {
+                          setPartialCustomReason(t);
+                          setPartialModalError(null);
+                        }}
+                        placeholder="Optional additional explanation..."
+                        placeholderTextColor={spatial.textMuted}
+                        style={{
+                          padding: 10,
+                          borderRadius: 11,
+                          backgroundColor: spatial.surfaceMuted,
+                          color: spatial.textPrimary,
+                          fontSize: 12,
+                        }}
+                      />
+                    </View>
+
+                    {partialModalError && (
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.danger }}>
+                        {partialModalError}
+                      </Text>
+                    )}
+
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity
+                        onPress={() => setPartialModalItem(null)}
+                        style={{
+                          flex: 1,
+                          paddingVertical: 11,
+                          borderRadius: 12,
+                          backgroundColor: spatial.surfaceMuted,
+                          alignItems: 'center',
+                        }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: spatial.textPrimary }}>
+                          Cancel
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={handleApplyPartialDraft}
+                        style={{ flex: 1.4, borderRadius: 12, overflow: 'hidden' }}>
+                        <LinearGradient
+                          colors={['#0284C7', '#0D9488']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={{ paddingVertical: 11, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                            Update Review Draft
+                          </Text>
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    </View>
+                  </SpatialGlassCard>
+                );
+              })()}
+            </View>
+          </Modal>
+
+          {/* Confirm External Sourcing Modal */}
+          <Modal
+            visible={Boolean(sourcingItem)}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setSourcingItem(null)}>
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: spatial.backdropScrim,
+                justifyContent: 'center',
+                padding: 18,
+              }}>
+              <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 18, gap: 11 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 15.5, fontWeight: '900', color: spatial.textPrimary }}>
+                    Confirm External Sourcing
+                  </Text>
+                  <TouchableOpacity onPress={() => setSourcingItem(null)}>
+                    <X size={18} color={spatial.textMuted} />
+                  </TouchableOpacity>
+                </View>
+                <Text style={{ fontSize: 12, color: spatial.textSecondary }}>
+                  Item: {sourcingItem?.resourceName} (Req {sourcingItem?.requestedQuantity}{' '}
+                  {getUnitLabel(sourcingItem?.unit)}). Recording confirmed external availability keeps municipal warehouse stock unchanged.
+                </Text>
+                <TextInput
+                  value={sourcingSourceName}
+                  onChangeText={setSourcingSourceName}
+                  placeholder="External Supplier / Hire / Contract Source..."
+                  placeholderTextColor={spatial.textMuted}
+                  style={{
+                    padding: 10.5,
+                    borderRadius: 11,
+                    backgroundColor: spatial.surfaceMuted,
+                    color: spatial.textPrimary,
+                  }}
+                />
+                <TextInput
+                  value={sourcingQty}
+                  onChangeText={setSourcingQty}
+                  keyboardType="number-pad"
+                  placeholder="Confirmed Available Quantity"
+                  placeholderTextColor={spatial.textMuted}
+                  style={{
+                    padding: 10.5,
+                    borderRadius: 11,
+                    backgroundColor: spatial.surfaceMuted,
+                    color: spatial.textPrimary,
+                    fontWeight: '900',
+                  }}
+                />
+                <TextInput
+                  value={sourcingNotes}
+                  onChangeText={setSourcingNotes}
+                  placeholder="Sourcing confirmation notes (min 5 chars)..."
+                  placeholderTextColor={spatial.textMuted}
+                  style={{
+                    padding: 10.5,
+                    borderRadius: 11,
+                    backgroundColor: spatial.surfaceMuted,
+                    color: spatial.textPrimary,
+                  }}
+                />
+                <TouchableOpacity
+                  disabled={isMutating}
+                  onPress={() => void handleConfirmExternalSourcing()}
+                  style={{ borderRadius: 12, overflow: 'hidden' }}>
+                  <LinearGradient
+                    colors={['#7C3AED', '#0891B2']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={{ paddingVertical: 12, alignItems: 'center' }}>
+                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#FFFFFF' }}>
+                      Confirm External Supply
+                    </Text>
+                  </LinearGradient>
+                </TouchableOpacity>
+              </SpatialGlassCard>
+            </View>
+          </Modal>
+
+          {/* Multi-Item Shortage Escalation Modal */}
+          <Modal
+            visible={showEscalationModal}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setShowEscalationModal(false)}>
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: spatial.backdropScrim,
+                justifyContent: 'center',
+                padding: 18,
+              }}>
+              <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 18, gap: 11 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 15.5, fontWeight: '900', color: spatial.textPrimary }}>
+                    Escalate Shortage to City Admin
+                  </Text>
+                  <TouchableOpacity onPress={() => setShowEscalationModal(false)}>
+                    <X size={18} color={spatial.textMuted} />
+                  </TouchableOpacity>
+                </View>
+                {selectedReq && (
+                  <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: 9 }}>
+                    <Text style={{ fontSize: 11.5, color: spatial.textSecondary }}>
+                      #{selectedReq.requestCode} · #{selectedReq.issueCode} ({selectedReq.issuePriority?.toUpperCase()}) · Field Officer: {selectedReq.fieldOfficerName}
+                      {selectedReq.issueSlaDeadline
+                        ? ` · SLA: ${formatResourceTimestamp(selectedReq.issueSlaDeadline)}`
+                        : ''}
+                    </Text>
+
+                    {(selectedReq.items ?? [])
+                      .filter((it: any) => getOutstandingShortageForItem(it).isShortage)
+                      .map((it: any) => {
+                        const checked = Boolean(escSelectedItems[it.itemId]);
+                        const info = getOutstandingShortageForItem(it);
+                        return (
+                          <View
+                            key={it.itemId}
+                            style={{
+                              padding: 10,
+                              borderRadius: 11,
+                              backgroundColor: spatial.surfaceMuted,
+                              borderWidth: 1,
+                              borderColor: checked ? spatial.warning : spatial.borderHairline,
+                              gap: 6,
+                            }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                              <TouchableOpacity
+                                onPress={() =>
+                                  setEscSelectedItems((p) => ({ ...p, [it.itemId]: !checked }))
+                                }
+                                style={{ flex: 1 }}>
+                                <Text style={{ fontSize: 12.5, fontWeight: '800', color: spatial.textPrimary }}>
+                                  {checked ? '☑' : '☐'} {it.resourceName}
+                                </Text>
+                                <Text style={{ fontSize: 10.5, color: spatial.textMuted }}>
+                                  Req {it.requestedQuantity} · Appr {it.approvedQuantity} · Avail {info.available} {getUnitLabel(it.unit)}
+                                </Text>
+                              </TouchableOpacity>
+                              <TextInput
+                                value={escItemQtyMap[it.itemId] ?? String(info.shortfall)}
+                                onChangeText={(v) => setEscItemQtyMap((p) => ({ ...p, [it.itemId]: v }))}
+                                keyboardType="number-pad"
+                                style={{
+                                  width: 56,
+                                  paddingVertical: 6,
+                                  borderRadius: 9,
+                                  backgroundColor: spatial.surfaceOpaque,
+                                  color: spatial.textPrimary,
+                                  textAlign: 'center',
+                                  fontWeight: '900',
+                                }}
+                              />
+                            </View>
+                          </View>
+                        );
+                      })}
+
+                    <TextInput
+                      value={escImpact}
+                      onChangeText={setEscImpact}
+                      placeholder="Operational / SLA impact (optional)..."
+                      placeholderTextColor={spatial.textMuted}
+                      style={{
+                        padding: 10,
+                        borderRadius: 11,
+                        backgroundColor: spatial.surfaceMuted,
+                        color: spatial.textPrimary,
+                      }}
+                    />
+                    <TextInput
+                      value={escExplanation}
+                      onChangeText={setEscExplanation}
+                      multiline
+                      placeholder="Mandatory escalation justification (min 5 chars)..."
+                      placeholderTextColor={spatial.textMuted}
+                      style={{
+                        minHeight: 62,
+                        padding: 10,
+                        borderRadius: 11,
+                        backgroundColor: spatial.surfaceMuted,
+                        color: spatial.textPrimary,
+                        textAlignVertical: 'top',
+                      }}
+                    />
+                  </ScrollView>
+                )}
+                <TouchableOpacity
+                  disabled={isMutating}
+                  onPress={() => void handleSubmitShortageEscalation()}
+                  style={{ borderRadius: 12, overflow: 'hidden' }}>
+                  <LinearGradient
+                    colors={['#D97706', '#EA580C']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={{ paddingVertical: 12, alignItems: 'center' }}>
+                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#FFFFFF' }}>
+                      Submit Shortage Escalation
+                    </Text>
+                  </LinearGradient>
+                </TouchableOpacity>
+              </SpatialGlassCard>
+            </View>
+          </Modal>
+
+          {/* Escalation Live Viewer & Alternative Acceptance Modal */}
+          <Modal
+            visible={Boolean(viewingEscalation)}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setViewingEscalation(null)}>
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: spatial.backdropScrim,
+                justifyContent: 'center',
+                padding: 18,
+              }}>
+              {viewingEscalation && (
+                <SpatialGlassCard isDark={isDark} highlighted innerStyle={{ padding: 18, gap: 11 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontSize: 15.5, fontWeight: '900', color: spatial.textPrimary }}>
+                      Escalation #{viewingEscalation.escalationCode}
+                    </Text>
+                    <TouchableOpacity onPress={() => setViewingEscalation(null)}>
+                      <X size={18} color={spatial.textMuted} />
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: 8 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: spatial.accentCyan }}>
+                      {viewingEscalation.resourceName} · Shortfall {viewingEscalation.shortfallQuantity} {getUnitLabel(viewingEscalation.unit)} (Addressed {viewingEscalation.addressedQuantity ?? 0})
+                    </Text>
+                    <Text style={{ fontSize: 12, color: spatial.textSecondary }}>
+                      Status: {getShortageEscalationStatusLabel(viewingEscalation.status)}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: spatial.textPrimary }}>
+                      {viewingEscalation.shortageExplanation}
+                    </Text>
+                    {viewingEscalation.resolutionNotes && (
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.accentBright }}>
+                        City Admin Note: {viewingEscalation.resolutionNotes}
+                      </Text>
+                    )}
+                    {(viewingEscalation.comments ?? []).map((c: any) => (
+                      <View
+                        key={c.commentId}
+                        style={{
+                          padding: 8,
+                          borderRadius: 9,
+                          backgroundColor: spatial.surfaceMuted,
+                        }}>
+                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: spatial.textPrimary }}>
+                          {c.authorName} ({c.authorRole})
+                        </Text>
+                        <Text style={{ fontSize: 11.5, color: spatial.textSecondary }}>{c.message}</Text>
+                      </View>
+                    ))}
+                    {normalizeShortageEscalationStatus(viewingEscalation.status) === 'alternative_proposed' && (
+                      <View style={{ gap: 6, marginTop: 4 }}>
+                        <TextInput
+                          value={escAltNotes}
+                          onChangeText={setEscAltNotes}
+                          placeholder="Acceptance note or decline reason (5+ chars if declining)..."
+                          placeholderTextColor={spatial.textMuted}
+                          style={{
+                            padding: 10,
+                            borderRadius: 10,
+                            backgroundColor: spatial.surfaceMuted,
+                            color: spatial.textPrimary,
+                          }}
+                        />
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <TouchableOpacity
+                            disabled={isMutating}
+                            onPress={() => {
+                              if (!userId) return;
+                              void respondEscalationAlt({
+                                userId,
+                                escalationId: viewingEscalation._id,
+                                decision: 'accept',
+                                notes: escAltNotes.trim() || undefined,
+                              })
+                                .then(() => {
+                                  setViewingEscalation(null);
+                                  setActionBanner({ type: 'success', message: 'Proposed alternative accepted.' });
+                                })
+                                .catch((e) => Alert.alert('Error', e?.message));
+                            }}
+                            style={{ flex: 1, paddingVertical: 10, borderRadius: 10, backgroundColor: '#10B981', alignItems: 'center' }}>
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: '#FFFFFF' }}>
+                              Accept Alternative
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={isMutating}
+                            onPress={() => {
+                              if (!userId) return;
+                              void respondEscalationAlt({
+                                userId,
+                                escalationId: viewingEscalation._id,
+                                decision: 'decline',
+                                notes: escAltNotes.trim(),
+                              })
+                                .then(() => {
+                                  setViewingEscalation(null);
+                                  setActionBanner({ type: 'info', message: 'Declined proposed alternative.' });
+                                })
+                                .catch((e) => Alert.alert('Decline Reason', e?.message));
+                            }}
+                            style={{ flex: 1, paddingVertical: 10, borderRadius: 10, backgroundColor: spatial.dangerSoftBg, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: spatial.danger }}>
+                              Decline
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    )}
+                    {isActiveShortageEscalationStatus(viewingEscalation.status) && (
+                      <View style={{ gap: 6, marginTop: 4 }}>
+                        <TextInput
+                          value={escAltNotes}
+                          onChangeText={setEscAltNotes}
+                          placeholder="Add comment to City Admin..."
+                          placeholderTextColor={spatial.textMuted}
+                          style={{
+                            padding: 10,
+                            borderRadius: 10,
+                            backgroundColor: spatial.surfaceMuted,
+                            color: spatial.textPrimary,
+                          }}
+                        />
+                        <TouchableOpacity
+                          disabled={isMutating}
+                          onPress={() => {
+                            if (!userId || escAltNotes.trim().length < 3) return;
+                            void updateShortageEsc({
+                              userId,
+                              escalationId: viewingEscalation._id,
+                              action: 'add_comment',
+                              note: escAltNotes.trim(),
+                            })
+                              .then(() => {
+                                setEscAltNotes('');
+                                setViewingEscalation(null);
+                                setActionBanner({ type: 'success', message: 'Comment posted to City Admin.' });
+                              })
+                              .catch((e) => Alert.alert('Comment Error', e?.message));
+                          }}
+                          style={{ paddingVertical: 9, borderRadius: 10, backgroundColor: spatial.accentCyanSoftBg, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12, fontWeight: '800', color: spatial.accentCyan }}>
+                            Send Comment
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </ScrollView>
+                </SpatialGlassCard>
+              )}
             </View>
           </Modal>
         </SafeAreaView>

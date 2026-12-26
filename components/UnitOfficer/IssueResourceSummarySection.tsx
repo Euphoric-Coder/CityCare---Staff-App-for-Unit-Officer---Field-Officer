@@ -109,13 +109,24 @@ export default function IssueResourceSummarySection({
                 {getResourceRequestStatusLabel(req.status)}
               </Text>
             </View>
-            {(req.items ?? []).map((item: any) => (
-              <Text key={item.itemId} style={{ fontSize: 11.5, color: textMuted }}>
-                • {item.resourceName}: Req {item.requestedQuantity} {getUnitLabel(item.unit)} · Appr{' '}
-                {item.approvedQuantity} · Iss {item.issuedQuantity} · Consumed{' '}
-                {item.consumedQuantity}
+            {(req.items ?? []).map((item: any) => {
+              const awaiting = Math.max(0, (item.requestedQuantity ?? 0) - (item.approvedQuantity ?? 0));
+              return (
+                <Text key={item.itemId} style={{ fontSize: 11.5, color: textMuted }}>
+                  • {item.resourceName}: Req {item.requestedQuantity} {getUnitLabel(item.unit)} · Appr{' '}
+                  {item.approvedQuantity} · Res {item.reservedQuantity ?? 0} · Iss {item.issuedQuantity} · Cons{' '}
+                  {item.consumedQuantity}
+                  {awaiting > 0 ? ` · Outstanding ${awaiting}` : ''}
+                </Text>
+              );
+            })}
+            {Array.isArray(req.escalations) && req.escalations.length > 0 && (
+              <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#D97706', marginTop: 2 }}>
+                Shortage #{req.escalations[0].escalationCode}: {req.escalations[0].statusLabel} (
+                {req.escalations[0].addressedQuantity ?? 0}/{req.escalations[0].shortfallQuantity}{' '}
+                addressed)
               </Text>
-            ))}
+            )}
           </View>
         ))
       )}

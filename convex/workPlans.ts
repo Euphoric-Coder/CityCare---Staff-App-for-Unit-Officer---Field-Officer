@@ -820,6 +820,21 @@ function hydratePlanTasksWithLiveIssues(
         effectiveBucket = 'in_progress';
       }
 
+      const resReadiness = resourceReadinessByIssueId?.get(String(task.issueId)) ?? null;
+      if (
+        resReadiness?.needsPlanReassessment ||
+        (task.bucket === 'blocked' &&
+          resReadiness &&
+          !resReadiness.isConfirmedBlocker &&
+          ['resources_available_again', 'resources_ready', 'partially_available'].includes(
+            resReadiness.status
+          ))
+      ) {
+        driftReasons.push(
+          `Resource availability updated for #${liveIssue.issueCode} (${resReadiness.label}) — refresh plan to reassess order.`
+        );
+      }
+
       const coords = parseCoordinates(liveIssue.latitude, liveIssue.longitude);
       return {
         ...task,
@@ -845,7 +860,7 @@ function hydratePlanTasksWithLiveIssues(
         activeVisitId: isActiveVisitIssue ? activeVisit._id : null,
         activeVisitPurpose: isActiveVisitIssue ? (activeVisit.visitPurpose ?? null) : null,
         checklistSummary: checklist,
-        resourceReadiness: resourceReadinessByIssueId?.get(String(task.issueId)) ?? null,
+        resourceReadiness: resReadiness,
         completionKind,
         isResolvedToday:
           (stKey === 'resolved' || stKey === 'closed') &&

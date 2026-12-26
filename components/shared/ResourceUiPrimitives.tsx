@@ -395,26 +395,112 @@ export function StockHealthBar({
 }
 
 const PIPELINE_STEPS = [
-  { key: 'requested', label: 'Req' },
-  { key: 'approved', label: 'Appr' },
+  { key: 'requested', label: 'Received' },
+  { key: 'review', label: 'Review' },
+  { key: 'reserved', label: 'Reserved' },
   { key: 'issued', label: 'Issued' },
-  { key: 'received', label: 'Ack' },
+  { key: 'acknowledged', label: 'Acked' },
+  { key: 'usage_return', label: 'Usage/Ret' },
   { key: 'completed', label: 'Done' },
 ] as const;
 
 function resolvePipelineStage(req: any): number {
   const status = String(req?.status ?? '');
-  if (status === 'completed') return 5;
-  if (status === 'in_use' || status === 'received') return 4;
-  if (status === 'issued' || status === 'partially_issued') return 3;
-  if (
+  if (status === 'completed') return 7;
+  const items = Array.isArray(req?.items) ? req.items : [];
+  const anyUsageOrReturn =
+    status === 'in_use' ||
+    items.some(
+      (i: any) =>
+        (i.consumedQuantity ?? 0) > 0 ||
+        (i.returnedQuantity ?? 0) > 0 ||
+        (i.pendingReturnQuantity ?? 0) > 0 ||
+        (i.damagedQuantity ?? 0) > 0
+    );
+  if (anyUsageOrReturn) return 6;
+  const anyAck =
+    status === 'received' || items.some((i: any) => (i.receivedQuantity ?? 0) > 0);
+  if (anyAck) return 5;
+  const anyIssued =
+    status === 'issued' ||
+    status === 'partially_issued' ||
+    items.some((i: any) => (i.issuedQuantity ?? 0) > 0);
+  if (anyIssued) return 4;
+  const anyReserved = items.some((i: any) => (i.reservedQuantity ?? 0) > 0);
+  if (anyReserved) return 3;
+  const anyApproved =
     status === 'approved' ||
     status === 'partially_approved' ||
-    (req?.items ?? []).some((i: any) => (i.reservedQuantity ?? 0) > 0)
-  ) {
-    return 2;
-  }
+    items.some((i: any) => (i.approvedQuantity ?? 0) > 0);
+  if (anyApproved) return 2;
   return 1;
+}
+
+export function getEscalationStatusTone(status: string, isDark: boolean): ToneStyle {
+  const s = String(status || '').toLowerCase();
+  if (s === 'resolved') {
+    return getRequestStatusTone('completed', isDark);
+  }
+  if (s === 'rejected' || s === 'cancelled' || s === 'dismissed') {
+    return getRequestStatusTone('rejected', isDark);
+  }
+  if (s === 'partially_addressed' || s === 'alternative_proposed') {
+    return getRequestStatusTone('approved', isDark);
+  }
+  if (s === 'under_review' || s === 'replenishment_pending' || s === 'in_review') {
+    return getRequestStatusTone('issued', isDark);
+  }
+  return getRequestStatusTone('awaiting_availability', isDark);
+}
+
+export function ResourceFulfilmentProgressBar({
+  requested,
+  approved,
+  issued,
+  isDark,
+}: {
+  requested: number;
+  approved: number;
+  issued: number;
+  isDark: boolean;
+}) {
+  const safeReq = Math.max(1, requested);
+  const apprPct = Math.min(100, Math.round((Math.max(0, approved) / safeReq) * 100));
+  const issPct = Math.min(100, Math.round((Math.max(0, issued) / safeReq) * 100));
+  const trackBg = isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(15, 23, 42, 0.08)';
+
+  return (
+    <View
+      style={{
+        height: 6,
+        borderRadius: 999,
+        backgroundColor: trackBg,
+        overflow: 'hidden',
+        position: 'relative',
+      }}>
+      <View
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: `${apprPct}%`,
+          backgroundColor: isDark ? 'rgba(45, 212, 191, 0.35)' : 'rgba(13, 148, 136, 0.25)',
+          borderRadius: 999,
+        }}
+      />
+      <LinearGradient
+        colors={['#0891B2', '#10B981']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 0 }}
+        style={{
+          height: '100%',
+          width: `${issPct}%`,
+          borderRadius: 999,
+        }}
+      />
+    </View>
+  );
 }
 
 export function ResourceLifecycleStepper({
@@ -454,7 +540,10 @@ export function ResourceLifecycleStepper({
     );
   }
 
-  if (status === 'awaiting_availability') {
+  const hasPartialFulfilment = (request?.items ?? []).some(
+    (i: any) => (i.approvedQuantity ?? 0) > 0 || (i.issuedQuantity ?? 0) > 0
+  );
+  if (status === 'awaiting_availability' && !hasPartialFulfilment) {
     const tone = getRequestStatusTone(status, isDark);
     return (
       <View

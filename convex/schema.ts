@@ -1060,6 +1060,7 @@ export default defineSchema({
     userId: v.string(),
     issueId: v.optional(v.id('issues')),
     resourceRequestId: v.optional(v.id('resourceRequests')),
+    resourceEscalationId: v.optional(v.id('resourceShortageEscalations')),
     dedupeKey: v.optional(v.string()),
     title: v.optional(v.string()),
     message: v.string(),
@@ -1701,6 +1702,8 @@ export default defineSchema({
     acknowledgedAt: v.optional(v.number()),
     hasShortageEscalation: v.optional(v.boolean()),
     escalatedShortageId: v.optional(v.id('resourceShortageEscalations')),
+    version: v.optional(v.number()),
+    hasPendingPartialDraft: v.optional(v.boolean()),
     items: v.array(
       v.object({
         itemId: v.string(),
@@ -1710,7 +1713,30 @@ export default defineSchema({
         customReviewStatus: v.optional(
           v.union(v.literal('pending_review'), v.literal('linked'), v.literal('rejected'))
         ),
+        sourceType: v.optional(
+          v.union(
+            v.literal('catalogue_linked'),
+            v.literal('alternative_linked'),
+            v.literal('externally_sourced'),
+            v.literal('custom_awaiting_sourcing')
+          )
+        ),
+        externalSourcingStatus: v.optional(
+          v.union(
+            v.literal('not_applicable'),
+            v.literal('awaiting_sourcing'),
+            v.literal('confirmed'),
+            v.literal('rejected')
+          )
+        ),
+        confirmedExternalQuantity: v.optional(v.number()),
+        externalVendorOrSource: v.optional(v.string()),
+        externalSourcingNotes: v.optional(v.string()),
+        sourcingConfirmedByUserId: v.optional(v.id('users')),
+        sourcingConfirmedByName: v.optional(v.string()),
+        sourcingConfirmedAt: v.optional(v.number()),
         resourceName: v.string(),
+        originalRequestedResourceName: v.optional(v.string()),
         resourceCode: v.optional(v.string()),
         resourceType: resourceTypeValidator,
         resourceCategory: resourceCategoryValidator,
@@ -1730,12 +1756,32 @@ export default defineSchema({
         checklistItemTitle: v.optional(v.string()),
         alternativeInventoryId: v.optional(v.id('resourceInventory')),
         alternativeResourceName: v.optional(v.string()),
+        alternativeProposalStatus: v.optional(
+          v.union(
+            v.literal('pending_uo_acceptance'),
+            v.literal('accepted'),
+            v.literal('rejected')
+          )
+        ),
         itemStatus: resourceRequestStatusValidator,
         returnRequired: v.boolean(),
         decisionReason: v.optional(v.string()),
         discrepancyNotes: v.optional(v.string()),
         equipmentConditionAfterUse: v.optional(resourceConditionValidator),
         usageNotes: v.optional(v.string()),
+        approvalRounds: v.optional(
+          v.array(
+            v.object({
+              round: v.number(),
+              deltaApproved: v.number(),
+              cumulativeApproved: v.number(),
+              reason: v.string(),
+              actorUserId: v.optional(v.id('users')),
+              actorName: v.string(),
+              approvedAt: v.number(),
+            })
+          )
+        ),
       })
     ),
     history: v.array(
@@ -1874,6 +1920,7 @@ export default defineSchema({
     city: v.string(),
     department: v.string(),
     requestId: v.optional(v.id('resourceRequests')),
+    primaryIssueId: v.optional(v.id('issues')),
     inventoryId: v.optional(v.id('resourceInventory')),
     catalogueId: v.optional(v.id('resourceCatalogue')),
     resourceName: v.string(),
@@ -1883,19 +1930,56 @@ export default defineSchema({
     requiredQuantity: v.number(),
     availableQuantity: v.number(),
     shortfallQuantity: v.number(),
+    addressedQuantity: v.optional(v.number()),
+    items: v.optional(
+      v.array(
+        v.object({
+          itemId: v.optional(v.string()),
+          inventoryId: v.optional(v.id('resourceInventory')),
+          catalogueId: v.optional(v.id('resourceCatalogue')),
+          resourceName: v.string(),
+          resourceCode: v.optional(v.string()),
+          resourceType: resourceTypeValidator,
+          resourceCategory: v.optional(resourceCategoryValidator),
+          unit: resourceUnitValidator,
+          requestedQuantity: v.number(),
+          approvedQuantity: v.number(),
+          availableQuantity: v.number(),
+          shortfallQuantity: v.number(),
+          addressedQuantity: v.number(),
+          itemStatus: v.string(),
+          alternativeInventoryId: v.optional(v.id('resourceInventory')),
+          alternativeResourceName: v.optional(v.string()),
+          externalConfirmedQuantity: v.optional(v.number()),
+          externalSourceDetails: v.optional(v.string()),
+          notes: v.optional(v.string()),
+        })
+      )
+    ),
     affectedIssueIds: v.array(v.id('issues')),
     affectedIssueCodes: v.array(v.string()),
     affectedFieldOfficerIds: v.array(v.id('fieldOfficers')),
     priority: v.union(v.literal('medium'), v.literal('high'), v.literal('critical')),
+    slaDeadline: v.optional(v.number()),
+    requiredByDate: v.optional(v.number()),
+    operationalImpact: v.optional(v.string()),
     slaImpactSummary: v.optional(v.string()),
     estimatedDelayHours: v.optional(v.number()),
     shortageExplanation: v.string(),
     escalatedByUserId: v.id('users'),
     escalatedByName: v.string(),
     status: v.union(
+      v.literal('draft'),
+      v.literal('escalated_to_city_admin'),
+      v.literal('under_review'),
+      v.literal('replenishment_pending'),
+      v.literal('alternative_proposed'),
+      v.literal('partially_addressed'),
+      v.literal('resolved'),
+      v.literal('rejected'),
+      v.literal('cancelled'),
       v.literal('open'),
       v.literal('in_review'),
-      v.literal('resolved'),
       v.literal('dismissed')
     ),
     resolutionType: v.optional(
@@ -1904,11 +1988,49 @@ export default defineSchema({
         v.literal('stock_transfer'),
         v.literal('alternative_approved'),
         v.literal('external_intervention'),
+        v.literal('partially_addressed'),
+        v.literal('rejected'),
+        v.literal('cancelled'),
         v.literal('dismissed')
       )
     ),
     resolutionNotes: v.optional(v.string()),
+    replenishmentReference: v.optional(v.string()),
     alternativeInventoryId: v.optional(v.id('resourceInventory')),
+    alternativeResourceName: v.optional(v.string()),
+    alternativeProposedByUserId: v.optional(v.id('users')),
+    alternativeProposedAt: v.optional(v.number()),
+    alternativeAcceptedByUo: v.optional(v.boolean()),
+    alternativeRespondedAt: v.optional(v.number()),
+    externalSourceDetails: v.optional(v.string()),
+    externalConfirmedQuantity: v.optional(v.number()),
+    comments: v.optional(
+      v.array(
+        v.object({
+          commentId: v.string(),
+          authorUserId: v.optional(v.id('users')),
+          authorName: v.string(),
+          authorRole: v.string(),
+          message: v.string(),
+          createdAt: v.number(),
+        })
+      )
+    ),
+    reviewHistory: v.optional(
+      v.array(
+        v.object({
+          action: v.string(),
+          previousStatus: v.optional(v.string()),
+          newStatus: v.optional(v.string()),
+          actorUserId: v.optional(v.id('users')),
+          actorName: v.string(),
+          actorRole: v.string(),
+          note: v.optional(v.string()),
+          addressedDelta: v.optional(v.number()),
+          timestamp: v.number(),
+        })
+      )
+    ),
     resolvedByUserId: v.optional(v.id('users')),
     resolvedAt: v.optional(v.number()),
     createdAt: v.number(),
@@ -1916,6 +2038,7 @@ export default defineSchema({
   })
     .index('by_city_status', ['city', 'status'])
     .index('by_request', ['requestId'])
+    .index('by_primary_issue', ['primaryIssueId'])
     .index('by_escalated_by', ['escalatedByUserId'])
     .index('by_inventory', ['inventoryId']),
 });

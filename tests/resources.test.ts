@@ -1521,6 +1521,63 @@ test('V2.5.1 escalation lifecycle, alternative accept/decline, external sourcing
   const linkedReq = await db.get(reqRes.requestId);
   assert.equal(linkedReq.items[0].originalRequestedResourceName, 'Pole-Mounted Surge Arrester');
   assert.equal(linkedReq.items[0].alternativeInventoryId, altLedId);
+
+  // Confirming external sourcing on a custom vehicle escalation unlocks reserveResources -> issueResources
+  const extVehicleReq = await handlerOf(resources.createResourceRequest)(foCtx, {
+    userId: 'user_fo',
+    issueId: 'issue_1',
+    items: [
+      {
+        isCustomRequest: true,
+        resourceName: 'Mini Tipper Transport Truck',
+        resourceType: 'vehicle',
+        resourceCategory: 'transport_vehicle',
+        unit: 'vehicles',
+        requestedQuantity: 1,
+      },
+    ],
+    justification: 'Debris hauling vehicle',
+  });
+  await handlerOf(resources.reviewResourceRequest)(uoCtx, {
+    userId: 'user_uo',
+    requestId: extVehicleReq.requestId,
+    decision: 'approve_all',
+  });
+  const vehEsc = await handlerOf(resources.escalateResourceShortage)(uoCtx, {
+    userId: 'user_uo',
+    requestId: extVehicleReq.requestId,
+    resourceName: 'Mini Tipper Transport Truck',
+    resourceType: 'vehicle',
+    unit: 'vehicles',
+    requiredQuantity: 1,
+    availableQuantity: 0,
+    affectedIssueIds: ['issue_1'],
+    priority: 'high',
+    shortageExplanation: 'No municipal tipper truck available at depot',
+  });
+  await handlerOf(resources.updateShortageEscalation)(caCtx, {
+    userId: 'user_ca',
+    escalationId: vehEsc.escalationId,
+    action: 'confirm_external_sourcing',
+    externalSourceDetails: 'Authorized Municipal Transport Hire',
+    externalConfirmedQuantity: 1,
+    note: 'External tipper truck booked for 8-hour shift',
+  });
+  const unlockedVehReq = await db.get(extVehicleReq.requestId);
+  assert.equal(unlockedVehReq.items[0].sourceType, 'externally_sourced');
+  assert.equal(unlockedVehReq.items[0].externalSourcingStatus, 'confirmed');
+  const vehReserve = await handlerOf(resources.reserveResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId: extVehicleReq.requestId,
+    expectedVersion: unlockedVehReq.version,
+  });
+  assert.equal(vehReserve.reservedTotal, 1);
+  const vehIssue = await handlerOf(resources.issueResources)(uoCtx, {
+    userId: 'user_uo',
+    requestId: extVehicleReq.requestId,
+    collectionLocation: 'Central Municipal Depot',
+  });
+  assert.equal(vehIssue.issuedTotal, 1);
 });
 
 test('V2.5.1 validation guards, stale version protection, planner partial readiness & analytics metrics', async () => {

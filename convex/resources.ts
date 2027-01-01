@@ -1799,9 +1799,16 @@ export const updateShortageEscalation = mutation({
       if (esc.requestId) {
         const req = await ctx.db.get(esc.requestId);
         if (req) {
-          const targetLower = (args.targetItemName || esc.resourceName).toLowerCase();
+          const confirmedNames = new Set(
+            (args.targetItemName
+              ? [args.targetItemName]
+              : existingItems.length > 0
+                ? existingItems.map((it: any) => it.resourceName)
+                : [esc.resourceName]
+            ).map((name: any) => String(name ?? '').trim().toLowerCase())
+          );
           const updatedReqItems = (req.items ?? []).map((item: any) =>
-            item.resourceName.toLowerCase() === targetLower
+            confirmedNames.has(String(item.resourceName ?? '').trim().toLowerCase())
               ? {
                   ...item,
                   sourceType: 'externally_sourced' as const,
@@ -1820,6 +1827,7 @@ export const updateShortageEscalation = mutation({
               : item
           );
           await ctx.db.patch(req._id, {
+            version: (req.version ?? 1) + 1,
             items: updatedReqItems,
             history: [
               ...(req.history ?? []).slice(-49),

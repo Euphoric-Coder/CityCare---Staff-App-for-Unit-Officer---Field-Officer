@@ -499,12 +499,37 @@ export default function UnitOfficerResourceCentreScreen() {
 
   const handleReserve = async () => {
     if (!userId || !selectedReq || isMutating) return;
+    const confirmedItems = (selectedReq.items ?? []).filter((it: any) => {
+      const q = computeLineItemQuantities(it);
+      return q.unreservedApprovedQuantity > 0 && q.isSupplyConfirmed;
+    });
+    const awaitingSourcing = (selectedReq.items ?? []).filter((it: any) => {
+      const q = computeLineItemQuantities(it);
+      return q.unreservedApprovedQuantity > 0 && !q.isSupplyConfirmed;
+    });
+    if (confirmedItems.length === 0) {
+      setActionBanner({
+        type: 'error',
+        message:
+          awaitingSourcing.length > 0
+            ? `${awaitingSourcing.map((i: any) => i.resourceName).join(', ')} is awaiting sourcing confirmation. Link city stock or confirm external availability first.`
+            : 'All approved resources have already been reserved.',
+      });
+      return;
+    }
     setIsMutating(true);
     setActionBanner(null);
     try {
       const res: any = await reserveResources({
         userId,
         requestId: selectedReq._id,
+        itemReservations:
+          awaitingSourcing.length > 0
+            ? confirmedItems.map((it: any) => ({
+                itemId: it.itemId,
+                quantity: computeLineItemQuantities(it).unreservedApprovedQuantity,
+              }))
+            : undefined,
         collectionLocation: collectionLocation.trim() || undefined,
         expectedVersion: selectedReq.version ?? 1,
         idempotencyKey: `res_${selectedReq._id}_${Date.now()}`,
@@ -726,6 +751,35 @@ export default function UnitOfficerResourceCentreScreen() {
       });
     } catch (err: any) {
       Alert.alert('Sourcing Error', err?.data || err?.message || 'Unable to confirm sourcing.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleLinkInventoryForApprovedItem = async (item: any, inv: any) => {
+    if (!userId || !selectedReq || isMutating) return;
+    setIsMutating(true);
+    setActionBanner(null);
+    try {
+      await confirmItemSourcing({
+        userId,
+        requestId: selectedReq._id,
+        itemId: item.itemId,
+        sourcingAction: 'link_catalogue',
+        inventoryId: inv._id,
+        notes: `Linked municipal stock ${inv.resourceName} (${inv.resourceCode}) after approval`,
+      });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setAltPickerItemId(null);
+      setActionBanner({
+        type: 'success',
+        message: `Linked ${item.resourceName} to ${inv.resourceName}. Ready to reserve.`,
+      });
+    } catch (err: any) {
+      setActionBanner({
+        type: 'error',
+        message: String(err?.data || err?.message || 'Unable to link municipal inventory.'),
+      });
     } finally {
       setIsMutating(false);
     }
@@ -2067,122 +2121,142 @@ export default function UnitOfficerResourceCentreScreen() {
                             </TouchableOpacity>
                           </View>
                         </View>
-
-                        <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                          <TouchableOpacity
-                            onPress={() => setAltPickerItemId(altOpen ? null : item.itemId)}
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 4,
-                              paddingHorizontal: 10,
-                              paddingVertical: 7,
-                              borderRadius: 10,
-                              backgroundColor: spatial.surfaceMuted,
-                            }}>
-                            <RefreshCw size={12} color={spatial.accentCyan} />
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
-                              {altOpen
-                                ? 'Hide Stock Picker'
-                                : !item.inventoryId
-                                  ? 'Link City Stock'
-                                  : 'Suggest Alternative'}
-                            </Text>
-                          </TouchableOpacity>
-
-                          {!item.inventoryId && !item.alternativeInventoryId && (
-                            <TouchableOpacity
-                              onPress={() => {
-                                setSourcingItem(item);
-                                setSourcingSourceName(item.externalVendorOrSource || '');
-                                setSourcingQty(String(item.confirmedExternalQuantity || item.requestedQuantity));
-                                setSourcingNotes(item.externalSourcingNotes || '');
-                              }}
-                              style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 4,
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 10,
-                                backgroundColor: isDark ? 'rgba(139,92,246,0.2)' : '#EDE9FE',
-                              }}>
-                              <CheckCircle2 size={12} color={isDark ? '#C4B5FD' : '#6D28D9'} />
-                              <Text style={{ fontSize: 11, fontWeight: '800', color: isDark ? '#C4B5FD' : '#6D28D9' }}>
-                                Confirm External Sourcing
-                              </Text>
-                            </TouchableOpacity>
-                          )}
-
-                          {stockShortfall && !hasActiveEscForItem && (
-                            <TouchableOpacity
-                              onPress={() => openEscalateModalForReq(selectedReq, item)}
-                              style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 4,
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 10,
-                                backgroundColor: spatial.warningSoftBg,
-                              }}>
-                              <AlertTriangle size={12} color={spatial.warning} />
-                              <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.warning }}>
-                                Escalate Shortage
-                              </Text>
-                            </TouchableOpacity>
-                          )}
-                        </View>
-
-                        {altOpen && (
-                          <View
-                            style={{
-                              padding: 10,
-                              borderRadius: 12,
-                              backgroundColor: spatial.surfaceMuted,
-                              gap: 6,
-                            }}>
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.textMuted }}>
-                              Select Available City Stock Replacement:
-                            </Text>
-                            {(cityInventory ?? [])
-                              .filter(
-                                (c: any) =>
-                                  c.availableQuantity > 0 &&
-                                  String(c._id) !== String(item.inventoryId || '')
-                              )
-                              .slice(0, 6)
-                              .map((cand: any) => (
-                                <TouchableOpacity
-                                  key={String(cand._id)}
-                                  onPress={() => {
-                                    setItemAltInvId((p) => ({
-                                      ...p,
-                                      [item.itemId]: String(cand._id),
-                                    }));
-                                    setAltPickerItemId(null);
-                                  }}
-                                  style={{
-                                    flexDirection: 'row',
-                                    justifyContent: 'space-between',
-                                    padding: 9,
-                                    borderRadius: 10,
-                                    backgroundColor: spatial.surfaceOpaque,
-                                    borderWidth: 1,
-                                    borderColor: spatial.borderHairline,
-                                  }}>
-                                  <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.textPrimary }}>
-                                    {cand.resourceName} ({cand.resourceCode})
-                                  </Text>
-                                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.accentBright }}>
-                                    {cand.availableQuantity} {getUnitLabel(cand.unit)}
-                                  </Text>
-                                </TouchableOpacity>
-                              ))}
-                          </View>
-                        )}
                       </View>
                     )}
+
+                    {!['completed', 'cancelled', 'rejected'].includes(selectedReq.status) &&
+                      (isReviewable || isCustomAwaiting || stockShortfall) && (
+                        <View style={{ gap: 8 }}>
+                          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                            {(isReviewable || isCustomAwaiting) && (
+                              <TouchableOpacity
+                                onPress={() => setAltPickerItemId(altOpen ? null : item.itemId)}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                  backgroundColor: spatial.surfaceMuted,
+                                }}>
+                                <RefreshCw size={12} color={spatial.accentCyan} />
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.accentCyan }}>
+                                  {altOpen
+                                    ? 'Hide Stock Picker'
+                                    : !item.inventoryId
+                                      ? 'Link City Stock'
+                                      : 'Suggest Alternative'}
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+
+                            {!item.inventoryId && !item.alternativeInventoryId && (
+                              <TouchableOpacity
+                                onPress={() => {
+                                  setSourcingItem(item);
+                                  setSourcingSourceName(item.externalVendorOrSource || '');
+                                  setSourcingQty(
+                                    String(item.confirmedExternalQuantity || item.requestedQuantity)
+                                  );
+                                  setSourcingNotes(item.externalSourcingNotes || '');
+                                }}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                  backgroundColor: isDark ? 'rgba(139,92,246,0.2)' : '#EDE9FE',
+                                }}>
+                                <CheckCircle2 size={12} color={isDark ? '#C4B5FD' : '#6D28D9'} />
+                                <Text
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: '800',
+                                    color: isDark ? '#C4B5FD' : '#6D28D9',
+                                  }}>
+                                  Confirm External Sourcing
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+
+                            {(stockShortfall || isCustomAwaiting) && !hasActiveEscForItem && (
+                              <TouchableOpacity
+                                onPress={() => openEscalateModalForReq(selectedReq, item)}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                  backgroundColor: spatial.warningSoftBg,
+                                }}>
+                                <AlertTriangle size={12} color={spatial.warning} />
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.warning }}>
+                                  Escalate Shortage
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+
+                          {altOpen && (
+                            <View
+                              style={{
+                                padding: 10,
+                                borderRadius: 12,
+                                backgroundColor: spatial.surfaceMuted,
+                                gap: 6,
+                              }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: spatial.textMuted }}>
+                                {isReviewable
+                                  ? 'Select Available City Stock Replacement:'
+                                  : 'Tap City Stock to Link & Unlock Reservation:'}
+                              </Text>
+                              {(cityInventory ?? [])
+                                .filter(
+                                  (c: any) =>
+                                    c.availableQuantity > 0 &&
+                                    String(c._id) !== String(item.inventoryId || '')
+                                )
+                                .slice(0, 6)
+                                .map((cand: any) => (
+                                  <TouchableOpacity
+                                    key={String(cand._id)}
+                                    onPress={() => {
+                                      if (isReviewable) {
+                                        setItemAltInvId((p) => ({
+                                          ...p,
+                                          [item.itemId]: String(cand._id),
+                                        }));
+                                        setAltPickerItemId(null);
+                                      } else {
+                                        void handleLinkInventoryForApprovedItem(item, cand);
+                                      }
+                                    }}
+                                    style={{
+                                      flexDirection: 'row',
+                                      justifyContent: 'space-between',
+                                      padding: 9,
+                                      borderRadius: 10,
+                                      backgroundColor: spatial.surfaceOpaque,
+                                      borderWidth: 1,
+                                      borderColor: spatial.borderHairline,
+                                    }}>
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: spatial.textPrimary }}>
+                                      {cand.resourceName} ({cand.resourceCode})
+                                    </Text>
+                                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: spatial.accentBright }}>
+                                      {cand.availableQuantity} {getUnitLabel(cand.unit)}
+                                    </Text>
+                                  </TouchableOpacity>
+                                ))}
+                            </View>
+                          )}
+                        </View>
+                      )}
 
                     {unconfirmedReturnCap > 0 && (
                       <TouchableOpacity
@@ -2480,39 +2554,84 @@ export default function UnitOfficerResourceCentreScreen() {
                         </View>
 
                         {(() => {
+                          const awaitingSourcingItems = (selectedReq.items ?? []).filter((it: any) => {
+                            const q = computeLineItemQuantities(it);
+                            return q.unreservedApprovedQuantity > 0 && !q.isSupplyConfirmed;
+                          });
                           const unreservedApprovedTotal = (selectedReq.items ?? []).reduce(
-                            (sum: number, it: any) =>
-                              sum +
-                              Math.max(
-                                0,
-                                (it.approvedQuantity ?? 0) -
-                                  (it.reservedQuantity ?? 0) -
-                                  (it.issuedQuantity ?? 0)
-                              ),
+                            (sum: number, it: any) => {
+                              const q = computeLineItemQuantities(it);
+                              return sum + (q.isSupplyConfirmed ? q.unreservedApprovedQuantity : 0);
+                            },
                             0
                           );
                           const reservedReadyTotal = (selectedReq.items ?? []).reduce(
-                            (sum: number, it: any) =>
-                              sum +
-                              Math.min(
-                                Math.max(0, it.reservedQuantity ?? 0),
-                                Math.max(0, (it.approvedQuantity ?? 0) - (it.issuedQuantity ?? 0))
-                              ),
+                            (sum: number, it: any) => sum + computeLineItemQuantities(it).reservedReadyToIssueQuantity,
                             0
                           );
                           const canReserve = unreservedApprovedTotal > 0;
                           const canIssue = reservedReadyTotal > 0;
 
                           return (
-                            <View style={{ gap: 7 }}>
+                            <View style={{ gap: 8 }}>
+                              {awaitingSourcingItems.length > 0 && (
+                                <View
+                                  style={{
+                                    padding: 10,
+                                    borderRadius: 12,
+                                    backgroundColor: isDark ? 'rgba(139,92,246,0.16)' : '#F5F3FF',
+                                    borderWidth: 1,
+                                    borderColor: isDark ? 'rgba(167,139,250,0.34)' : '#DDD6FE',
+                                    gap: 7,
+                                  }}>
+                                  <Text
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: '800',
+                                      color: isDark ? '#C4B5FD' : '#6D28D9',
+                                    }}>
+                                    Sourcing Required Before Reserving:{' '}
+                                    {awaitingSourcingItems.map((it: any) => it.resourceName).join(', ')}
+                                  </Text>
+                                  <TouchableOpacity
+                                    onPress={() => {
+                                      const target = awaitingSourcingItems[0];
+                                      setSourcingItem(target);
+                                      setSourcingSourceName(target.externalVendorOrSource || '');
+                                      setSourcingQty(
+                                        String(target.confirmedExternalQuantity || target.requestedQuantity)
+                                      );
+                                      setSourcingNotes(target.externalSourcingNotes || '');
+                                    }}
+                                    style={{
+                                      alignSelf: 'flex-start',
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 6,
+                                      borderRadius: 9,
+                                      backgroundColor: isDark ? 'rgba(139,92,246,0.32)' : '#DDD6FE',
+                                    }}>
+                                    <Text
+                                      style={{
+                                        fontSize: 11,
+                                        fontWeight: '900',
+                                        color: isDark ? '#EDE9FE' : '#5B21B6',
+                                      }}>
+                                      Confirm External Sourcing for {awaitingSourcingItems[0].resourceName}
+                                    </Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
+
                               <Text style={{ fontSize: 11, fontWeight: '700', color: spatial.textSecondary }}>
                                 {canReserve && !canIssue
-                                  ? `Step 1: Reserve ${unreservedApprovedTotal} approved unit(s) before issuing.`
+                                  ? `Step 1: Reserve ${unreservedApprovedTotal} sourced unit(s) before issuing.`
                                   : canIssue && !canReserve
                                     ? `Step 2: ${reservedReadyTotal} reserved unit(s) ready to issue at depot.`
                                     : canReserve && canIssue
                                       ? `${unreservedApprovedTotal} unreserved · ${reservedReadyTotal} reserved ready to issue.`
-                                      : 'All approved items have been reserved or issued.'}
+                                      : awaitingSourcingItems.length > 0
+                                        ? 'Link city stock or confirm external availability above to enable reservation.'
+                                        : 'All approved items have been reserved or issued.'}
                               </Text>
                               <View style={{ flexDirection: 'row', gap: 8 }}>
                                 <TouchableOpacity
@@ -2532,9 +2651,11 @@ export default function UnitOfficerResourceCentreScreen() {
                                     <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
                                       {canReserve
                                         ? `Reserve (${unreservedApprovedTotal})`
-                                        : canIssue
-                                          ? 'Reserved ✓'
-                                          : 'No Unreserved'}
+                                        : awaitingSourcingItems.length > 0
+                                          ? 'Awaiting Sourcing'
+                                          : canIssue
+                                            ? 'Reserved ✓'
+                                            : 'No Unreserved'}
                                     </Text>
                                   </LinearGradient>
                                 </TouchableOpacity>
